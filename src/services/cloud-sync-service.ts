@@ -30,7 +30,7 @@ import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-serv
 import { localFsService } from './local-fs-service.js';
 import type { UplinkState } from '../schemas/cloud.js';
 import { smbAuthService, RCLONE_SMB_REMOTE_NAME } from './smb-auth-service.js';
-import { kopiaClient } from './kopia-client.js';
+import { kopiaClient, KOPIA_LOG_LIMIT_ARGS } from './kopia-client.js';
 import type { CloudRestorePhase, CloudRestorePrepareResult } from '../types/backup.js';
 
 /**
@@ -961,7 +961,7 @@ class CloudSyncService {
       // No timeout: initial gdrive uploads over LTE routinely run all night.
       // The user's Cancel button (and process exit) are the only stop signals.
       return new Promise<void>((resolve, reject) => {
-        const child = spawn(config.kopiaBinaryPath, args, { env });
+        const child = spawn(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], { env });
         this.activeSyncProcess = child;
 
         let lastStderrTail = '';
