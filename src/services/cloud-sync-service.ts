@@ -298,6 +298,72 @@ export function parseKopiaSyncProgress(line: string, progress: SyncProgress): Sy
   return progress;
 }
 
+/**
+ * What one kopia sync record says about progress, as a key that changes only when
+ * something has moved: a new phase, or new counts on a listing or copy line. Speed
+ * and ETA are left out, so the same counts printed again are not progress. Records
+ * that say nothing about progress give null.
+ */
+export function kopiaSyncProgressKey(line: string): string | null {
+  const cleaned = line.replace(/\r/g, '').trim();
+
+  const dest = cleaned.match(
+    /Found\s+(\d+)\s+BLOBs?\s+in\s+the\s+destination\s+repository\s+\(([^)]+)\)/i
+  );
+  if (dest) return `dest:${dest[1]}:${dest[2]}`;
+
+  const source = cleaned.match(
+    /Found\s+(\d+)\s+BLOBs?\s+\(([^)]+)\)\s+in\s+the\s+source\s+repository/i
+  );
+  if (source) return `source:${source[1]}:${source[2]}`;
+
+  const copied = cleaned.match(/Copied\s+(\d+)\s+blobs?\s+\(([^)]+)\)/i);
+  if (copied) return `copied:${copied[1]}:${copied[2]}`;
+
+  if (
+    /^(Looking for BLOBs to synchronize|Found\s+\d+\s+BLOBs?\s+to\s+delete|Copying\.\.\.)/i.test(
+      cleaned
+    )
+  ) {
+    return `phase:${cleaned}`;
+  }
+  return null;
+}
+
+/** How often a running sync is checked for progress. */
+export const SYNC_STALL_CHECK_MS = 30_000;
+/** How long a stalled kopia gets to exit after SIGTERM before it is killed. */
+export const SYNC_STALL_KILL_GRACE_MS = 60_000;
+
+/**
+ * Tells whether a sync has gone `limitMs` without progress. The clock starts at
+ * creation, so a sync that never reports anything is caught too. A limit of 0
+ * never reports a stall.
+ */
+export class SyncStallWatchdog {
+  private lastKey: string | null = null;
+  private lastProgressAt: number;
+
+  constructor(
+    private readonly limitMs: number,
+    private readonly now: () => number = Date.now
+  ) {
+    this.lastProgressAt = now();
+  }
+
+  record(line: string): void {
+    const key = kopiaSyncProgressKey(line);
+    if (key !== null && key !== this.lastKey) {
+      this.lastKey = key;
+      this.lastProgressAt = this.now();
+    }
+  }
+
+  stalled(): boolean {
+    return this.limitMs > 0 && this.now() - this.lastProgressAt >= this.limitMs;
+  }
+}
+
 // Unconditional --delete: each install owns its server-UUID-derived folder, and without it the destination keeps every blob retention removed locally.
 export function buildRcloneSyncArgs(
   direction: 'sync-to',
@@ -958,11 +1024,33 @@ class CloudSyncService {
 
       // Use spawn (not execFile) so kopia's --progress output streams freely.
       // execFile's maxBuffer would otherwise trip on multi-hour syncs.
-      // No timeout: initial gdrive uploads over LTE routinely run all night.
-      // The user's Cancel button (and process exit) are the only stop signals.
+      // No overall timeout: initial gdrive uploads over LTE routinely run all night.
+      // What stops a sync is the user's Cancel button, process exit, or the stall
+      // watchdog when kopia reports no progress for cloudSyncStallMinutes.
       return new Promise<void>((resolve, reject) => {
         const child = spawn(config.kopiaBinaryPath, args, { env });
         this.activeSyncProcess = child;
+
+        const stallMinutes = config.cloudSyncStallMinutes;
+        const watchdog = new SyncStallWatchdog(stallMinutes * 60_000);
+        let stalled = false;
+        let killTimer: NodeJS.Timeout | null = null;
+        const stallTimer =
+          stallMinutes > 0
+            ? setInterval(() => {
+                if (stalled || !watchdog.stalled()) return;
+                stalled = true;
+                logger.warn({ stallMinutes }, 'Cloud sync made no progress, stopping it');
+                child.kill('SIGTERM');
+                killTimer = setTimeout(() => child.kill('SIGKILL'), SYNC_STALL_KILL_GRACE_MS);
+                killTimer.unref();
+              }, SYNC_STALL_CHECK_MS)
+            : null;
+        stallTimer?.unref();
+        const stopStallTimers = (): void => {
+          if (stallTimer) clearInterval(stallTimer);
+          if (killTimer) clearTimeout(killTimer);
+        };
 
         let lastStderrTail = '';
         // kopia writes one progress record per line and overwrites the in-place
@@ -977,23 +1065,35 @@ class CloudSyncService {
             const records = partial.split(/[\r\n]+/);
             partial = records.pop() ?? '';
             for (const record of records) {
-              if (record.length > 0) this.parseKopiaSyncProgress(record);
+              if (record.length > 0) {
+                this.parseKopiaSyncProgress(record);
+                watchdog.record(record);
+              }
             }
+            // kopia starts each progress tick with `\r` and never ends it, so the
+            // latest tick is still in `partial` until the next one arrives.
+            if (partial.length > 0) watchdog.record(partial);
           });
         }
 
         child.once('error', (err) => {
+          stopStallTimers();
           this.activeSyncProcess = null;
           this.syncCancelRequested = false;
           reject(new Error('kopia sync failed to start', { cause: err }));
         });
 
         child.once('close', (code, signal) => {
+          stopStallTimers();
           this.activeSyncProcess = null;
           const wasUserCancel = this.syncCancelRequested;
           this.syncCancelRequested = false;
           if (signal === 'SIGTERM' && wasUserCancel) {
             reject(new Error('Sync cancelled by user'));
+            return;
+          }
+          if (stalled) {
+            reject(new Error(`Sync stalled: no progress for ${String(stallMinutes)} min`));
             return;
           }
           if (signal) {
