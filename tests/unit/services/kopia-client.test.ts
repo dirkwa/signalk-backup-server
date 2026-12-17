@@ -582,7 +582,7 @@ describe('KopiaClient', () => {
         chunks.push(chunk as Buffer);
       }
       expect(Buffer.concat(chunks).toString()).toBe('hello');
-      expect(receivedArgs).toEqual(['show', 'cbe62cfc267bc8586c23047384d92a52']);
+      expect(receivedArgs).toEqual(['show', 'cbe62cfc267bc8586c23047384d92a52', ...KOPIA_LOG_LIMIT_ARGS]);
     });
 
     it('destroys the returned stream with an error on non-zero exit', async () => {

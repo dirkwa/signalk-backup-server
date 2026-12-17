@@ -848,10 +848,14 @@ class CloudSyncService {
 
       // Disconnect any previous cloud restore connection
       try {
-        await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-          env,
-          timeout: 30000,
-        });
+        await execFile(
+          config.kopiaBinaryPath,
+          ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+          {
+            env,
+            timeout: 30000,
+          }
+        );
       } catch {
         // May not be connected, ignore
       }
@@ -882,7 +886,7 @@ class CloudSyncService {
               bindings.syncTarget.installPath(folder),
             ];
 
-      await execFile(config.kopiaBinaryPath, args, {
+      await execFile(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], {
         env,
         timeout: CLOUD_CONNECT_TIMEOUT_MS,
       });
@@ -912,10 +916,14 @@ class CloudSyncService {
         KOPIA_PASSWORD: 'unused', // disconnect doesn't need the password
       };
 
-      await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-        env,
-        timeout: 30000,
-      });
+      await execFile(
+        config.kopiaBinaryPath,
+        ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+        {
+          env,
+          timeout: 30000,
+        }
+      );
 
       logger.info('Disconnected from cloud repository');
     } catch (error) {

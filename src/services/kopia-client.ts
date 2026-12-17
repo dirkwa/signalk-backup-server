@@ -398,7 +398,10 @@ class KopiaClient {
     logger.debug({ cmd: this.binaryPath, args }, 'Running kopia restore with progress');
 
     return new Promise<void>((resolve, reject) => {
-      const child = spawn(this.binaryPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(this.binaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
 
       let stderrBuffer = '';
       let timedOut = false;
@@ -596,7 +599,7 @@ class KopiaClient {
 
     logger.debug({ objectId }, 'Streaming kopia show by objectId');
 
-    const child = spawn(this.binaryPath, ['show', objectId], {
+    const child = spawn(this.binaryPath, ['show', objectId, ...KOPIA_LOG_LIMIT_ARGS], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
