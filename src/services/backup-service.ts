@@ -247,6 +247,15 @@ class BackupService {
         await kopiaClient.adoptMaintenanceOwner();
       }
 
+      if (config.kopiaCacheMb > 0) {
+        try {
+          await kopiaClient.setCacheLimits(config.kopiaCacheMb);
+        } catch (error) {
+          // A cache over budget costs disk, not backups; never fail start-up on it.
+          logger.warn({ error }, 'Could not set the kopia cache limits');
+        }
+      }
+
       await this.applyKopiaRetentionPolicy();
 
       this.initialized = true;

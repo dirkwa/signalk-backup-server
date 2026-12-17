@@ -21,6 +21,7 @@ vi.mock('../../../src/config/index.js', () => ({
     kopiaRepoPath: '/data/kopia-repo',
     kopiaConfigPath: '/data/kopia-config',
     signalkDataPath: '/signalk-data',
+    kopiaCacheMb: 500,
   },
 }));
 
@@ -36,6 +37,7 @@ vi.mock('../../../src/services/kopia-client.js', () => ({
     disconnectRepository: vi.fn(),
     changePassword: vi.fn(),
     adoptMaintenanceOwner: vi.fn(),
+    setCacheLimits: vi.fn(),
     setPolicy: vi.fn(),
   },
 }));
@@ -65,6 +67,7 @@ const mockedIsConnected = vi.mocked(kopiaClient.isRepositoryConnected);
 const mockedConnect = vi.mocked(kopiaClient.connectRepository);
 const mockedChangePassword = vi.mocked(kopiaClient.changePassword);
 const mockedAdoptOwner = vi.mocked(kopiaClient.adoptMaintenanceOwner);
+const mockedSetCacheLimits = vi.mocked(kopiaClient.setCacheLimits);
 const mockedReaddir = vi.mocked(readdir);
 const mockedCopyFile = vi.mocked(copyFile);
 const mockedRm = vi.mocked(rm);
@@ -232,5 +235,19 @@ describe('initialize', () => {
     await backupService.initialize();
     expect(mockedConnect).toHaveBeenCalledTimes(1);
     expect(mockedAdoptOwner).not.toHaveBeenCalled();
+  });
+
+  it('bounds the kopia cache to the configured budget', async () => {
+    mockedIsConnected.mockResolvedValue(true);
+
+    await backupService.initialize();
+    expect(mockedSetCacheLimits).toHaveBeenCalledWith(500);
+  });
+
+  it('still starts when the cache limits cannot be set', async () => {
+    mockedIsConnected.mockResolvedValue(true);
+    mockedSetCacheLimits.mockRejectedValueOnce(new Error('kopia busy'));
+
+    await expect(backupService.initialize()).resolves.toBeUndefined();
   });
 });

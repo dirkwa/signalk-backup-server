@@ -30,7 +30,7 @@ import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-serv
 import { localFsService } from './local-fs-service.js';
 import type { UplinkState } from '../schemas/cloud.js';
 import { smbAuthService, RCLONE_SMB_REMOTE_NAME } from './smb-auth-service.js';
-import { kopiaClient } from './kopia-client.js';
+import { kopiaClient, KOPIA_LOG_LIMIT_ARGS } from './kopia-client.js';
 import type { CloudRestorePhase, CloudRestorePrepareResult } from '../types/backup.js';
 
 /**
@@ -848,10 +848,14 @@ class CloudSyncService {
 
       // Disconnect any previous cloud restore connection
       try {
-        await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-          env,
-          timeout: 30000,
-        });
+        await execFile(
+          config.kopiaBinaryPath,
+          ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+          {
+            env,
+            timeout: 30000,
+          }
+        );
       } catch {
         // May not be connected, ignore
       }
@@ -882,7 +886,7 @@ class CloudSyncService {
               bindings.syncTarget.installPath(folder),
             ];
 
-      await execFile(config.kopiaBinaryPath, args, {
+      await execFile(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], {
         env,
         timeout: CLOUD_CONNECT_TIMEOUT_MS,
       });
@@ -912,10 +916,14 @@ class CloudSyncService {
         KOPIA_PASSWORD: 'unused', // disconnect doesn't need the password
       };
 
-      await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-        env,
-        timeout: 30000,
-      });
+      await execFile(
+        config.kopiaBinaryPath,
+        ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+        {
+          env,
+          timeout: 30000,
+        }
+      );
 
       logger.info('Disconnected from cloud repository');
     } catch (error) {
@@ -961,7 +969,7 @@ class CloudSyncService {
       // No timeout: initial gdrive uploads over LTE routinely run all night.
       // The user's Cancel button (and process exit) are the only stop signals.
       return new Promise<void>((resolve, reject) => {
-        const child = spawn(config.kopiaBinaryPath, args, { env });
+        const child = spawn(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], { env });
         this.activeSyncProcess = child;
 
         let lastStderrTail = '';
