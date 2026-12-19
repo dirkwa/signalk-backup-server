@@ -330,9 +330,7 @@ export function kopiaSyncProgressKey(line: string): string | null {
   return null;
 }
 
-/** How often a running sync is checked for progress. */
 export const SYNC_STALL_CHECK_MS = 30_000;
-/** How long a stalled kopia gets to exit after SIGTERM before it is killed. */
 export const SYNC_STALL_KILL_GRACE_MS = 60_000;
 
 /**

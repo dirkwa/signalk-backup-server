@@ -25,6 +25,11 @@ vi.mock('child_process', async (importOriginal) => {
   const { EventEmitter: Emitter } = await import('events');
   return {
     ...(await importOriginal<typeof import('child_process')>()),
+    // No real rclone: a successful sync also copies install-info.json.
+    execFile: vi.fn((...args: unknown[]) => {
+      const cb = args[args.length - 1];
+      if (typeof cb === 'function') queueMicrotask(() => cb(null, '', ''));
+    }),
     spawn: vi.fn(() => {
       const child = new Emitter() as FakeChild;
       child.stderr = new Emitter();
@@ -38,6 +43,11 @@ vi.mock('child_process', async (importOriginal) => {
     }),
   };
 });
+
+vi.mock('fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('fs/promises')>()),
+  writeFile: vi.fn(async () => undefined),
+}));
 
 vi.mock('../../../src/services/logger.js', () => {
   const logger = {
@@ -74,6 +84,8 @@ vi.mock('../../../src/services/install-identity-service.js', () => ({
   },
 }));
 
+import { execFile } from 'child_process';
+import { writeFile } from 'fs/promises';
 import { config } from '../../../src/config/index.js';
 import {
   cloudSyncService,
@@ -201,6 +213,14 @@ describe('a cloud sync that stops making progress', () => {
 
     child.emit('close', 0, null);
     await expect(result).resolves.toBe('ok');
+    // The install-info copy went to the mocks, not to a real rclone remote.
+    expect(vi.mocked(writeFile)).toHaveBeenCalled();
+    expect(vi.mocked(execFile)).toHaveBeenCalledWith(
+      config.rcloneBinaryPath,
+      expect.arrayContaining(['copyto']),
+      expect.anything(),
+      expect.any(Function)
+    );
   });
 
   it('is killed if it ignores SIGTERM', async () => {
