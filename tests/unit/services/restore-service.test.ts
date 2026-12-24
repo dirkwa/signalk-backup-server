@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -47,6 +47,7 @@ afterEach(async () => {
 describe('restore keeps the current destination credentials', () => {
   const oldBackupWritesItsOwn = async (): Promise<void> => {
     await writeFile(mockConfig.rcloneConfigPath, '[old]');
+    await chmod(mockConfig.rcloneConfigPath, 0o644);
   };
 
   it('puts rclone.conf back when the backup holds an older one', async () => {
@@ -56,6 +57,7 @@ describe('restore keeps the current destination credentials', () => {
     expect(await restoreService.restore('b1')).toMatchObject({ success: true });
 
     expect(await readFile(mockConfig.rcloneConfigPath, 'utf-8')).toBe('[current]');
+    expect((await stat(mockConfig.rcloneConfigPath)).mode & 0o777).toBe(0o600);
   });
 
   it('puts it back when the restore fails halfway', async () => {

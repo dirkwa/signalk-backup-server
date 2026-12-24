@@ -2,7 +2,7 @@ import { createActor, type ActorRefFrom } from 'xstate';
 import { existsSync } from 'fs';
 
 import { join } from 'path';
-import { writeFile, readFile } from 'fs/promises';
+import { chmod, writeFile, readFile } from 'fs/promises';
 
 import { restoreMachine } from './backup-machine.js';
 import { backupService } from './backup-service.js';
@@ -252,7 +252,11 @@ class RestoreService {
     try {
       await restore();
     } finally {
-      if (current) await writeFile(config.rcloneConfigPath, current, { mode: 0o600 });
+      if (current) {
+        await writeFile(config.rcloneConfigPath, current, { mode: 0o600 });
+        // `mode` only applies on create, and the restore may have left a readable file.
+        await chmod(config.rcloneConfigPath, 0o600);
+      }
     }
   }
 
