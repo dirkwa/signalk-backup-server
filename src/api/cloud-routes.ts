@@ -698,11 +698,24 @@ api.post(
     description: 'Manually triggers a sync of the local Kopia repository to Google Drive.',
     responses: {
       200: { description: 'Sync started' },
-      409: { description: 'Sync already in progress' },
+      409: { description: 'Sync already in progress, or a copy is open for a restore' },
       500: { description: 'Sync failed' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (cloudSyncService.isCopyInUse()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'COPY_OPEN',
+          message: 'A copy at the destination is open for a restore. Sync again afterwards.',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     try {
       // Start sync in background, respond immediately
       cloudSyncService.syncToCloud().catch((error) => {
@@ -1139,12 +1152,14 @@ api.get(
     const response: ApiResponse<{
       cloudPhase: string;
       cloudError: string | null;
+      copyOpen: boolean;
       restore: RestoreProgress | null;
     }> = {
       success: true,
       data: {
         cloudPhase: cloudProgress.phase,
         cloudError: cloudProgress.error,
+        copyOpen: cloudSyncService.getOpenCopy() !== null,
         restore: restoreProgress,
       },
       timestamp: new Date().toISOString(),

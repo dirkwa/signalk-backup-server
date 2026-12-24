@@ -27,8 +27,15 @@ vi.mock('../../../src/services/logger.js', () => {
 vi.mock('../../../src/services/settings-service.js', () => ({
   settingsService: {
     get: vi.fn(async () => ({
-      cloudSync: { provider: 'local', containerPath: '/host-media/usb', hostPath: '/media/usb' },
+      cloudSync: {
+        provider: 'local',
+        syncMode: 'after_backup',
+        containerPath: mockConfig.dataDir,
+        hostPath: '/media/usb',
+      },
+      retention: { hourly: 1, daily: 1, weekly: 1, startup: 1 },
     })),
+    update: vi.fn(async () => undefined),
     getSetting: vi.fn(async () => false),
     getKopiaPassword: vi.fn(async () => 'local-password'),
   },
@@ -44,20 +51,26 @@ interface Command {
   password: string | undefined;
 }
 const commands: Command[] = [];
-let restoreRunning: (() => void) | null = null;
+let processRunning: (() => void) | null = null;
+let commandDelayMs = 0;
 
-const snapshot = (id: string): object => ({
+const snapshot = (id: string, type = 'manual', hour = 0): object => ({
   id,
   source: { host: 'boat', userName: 'node', path: '/signalk-data' },
-  startTime: '2026-12-01T00:00:00Z',
-  endTime: '2026-12-01T00:00:01Z',
-  tags: { 'tag:type': 'manual' },
+  startTime: `2026-12-01T0${hour}:00:00Z`,
+  endTime: `2026-12-01T0${hour}:00:01Z`,
+  tags: { 'tag:type': type },
 });
 
 function kopia(args: string[], env: NodeJS.ProcessEnv): string {
   commands.push({ args, config: env.KOPIA_CONFIG_PATH, password: env.KOPIA_PASSWORD });
   if (args[0] === 'snapshot' && args[1] === 'list') {
-    return JSON.stringify([snapshot(env.KOPIA_CONFIG_PATH === COPY ? 'in-copy' : 'in-local')]);
+    if (args.includes('--tags') && !args.includes('type:hourly')) return '[]';
+    return JSON.stringify(
+      env.KOPIA_CONFIG_PATH === COPY
+        ? [snapshot('in-copy')]
+        : [snapshot('in-local', 'hourly', 2), snapshot('expired', 'hourly', 1)]
+    );
   }
   if (args[0] === 'snapshot' && args[1] === 'create') return JSON.stringify(snapshot('created'));
   return '{}';
@@ -71,9 +84,11 @@ vi.mock('child_process', () => ({
     done: (error: Error | null, result: { stdout: string; stderr: string }) => void
   ) => {
     const stdout = kopia(args, options.env);
-    queueMicrotask(() => {
+    const finish = (): void => {
       done(null, { stdout, stderr: '' });
-    });
+    };
+    if (commandDelayMs > 0) setTimeout(finish, commandDelayMs);
+    else queueMicrotask(finish);
   },
   spawn: (_bin: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
     kopia(args, options.env);
@@ -82,7 +97,7 @@ vi.mock('child_process', () => ({
       stderr: new EventEmitter(),
       kill: vi.fn(),
     });
-    restoreRunning = () => child.emit('close', 0);
+    processRunning = () => child.emit('close', 0);
     return child;
   },
 }));
@@ -101,7 +116,7 @@ beforeEach(async () => {
   mockConfig.signalkDataPath = dir;
   mockConfig.dataDir = dir;
   commands.length = 0;
-  restoreRunning = null;
+  processRunning = null;
 });
 
 afterEach(async () => {
@@ -128,8 +143,10 @@ describe('while a copy is open', () => {
     await backupService.createBackup({ type: 'hourly' });
     const list = await backupService.listBackups();
 
-    expect(list.map((b) => b.id)).toEqual(['in-local']);
+    expect(list.map((b) => b.id)).toEqual(['in-local', 'expired']);
     expect(run('snapshot', 'create')).toMatchObject([{ config: LOCAL }]);
+    expect(run('snapshot', 'delete', 'expired')).toMatchObject([{ config: LOCAL }]);
+    expect(run('maintenance', 'run')).toMatchObject([{ config: LOCAL }]);
     expect(commands.filter((c) => c.config !== LOCAL)).toEqual([]);
   });
 
@@ -140,12 +157,12 @@ describe('while a copy is open', () => {
 
     const done = restoreService.restore('in-copy', undefined, copy ?? undefined);
     await vi.waitFor(() => {
-      expect(restoreRunning).not.toBeNull();
+      expect(processRunning).not.toBeNull();
     });
     await expect(cloudSyncService.prepareCloudRestore('boat-5678')).rejects.toThrow(
       'A restore is already in progress'
     );
-    restoreRunning?.();
+    processRunning?.();
 
     expect(await done).toMatchObject({ success: true });
     expect(run('snapshot', 'create')).toMatchObject([{ config: LOCAL }]);
@@ -162,6 +179,45 @@ describe('while a copy is open', () => {
       success: false,
       error: 'Backup not found',
     });
+  });
+
+  it('holds the sync back until the copy is closed, because it deletes at the destination', async () => {
+    await cloudSyncService.prepareCloudRestore('boat-1234');
+
+    await expect(cloudSyncService.syncToCloud()).rejects.toThrow('open for a restore');
+    expect(await cloudSyncService.onBackupComplete()).toEqual({
+      result: 'skipped',
+      target: 'local',
+    });
+    expect(run('repository', 'sync-to')).toEqual([]);
+
+    await cloudSyncService.resetCloudRestore();
+    await vi.waitFor(() => {
+      expect(run('repository', 'sync-to')).toMatchObject([{ config: LOCAL }]);
+    });
+    processRunning?.();
+    await vi.waitFor(async () => {
+      expect((await cloudSyncService.getStatus()).syncing).toBe(false);
+    });
+  });
+
+  it('is not closed by the timer of an earlier copy while it is being opened', async () => {
+    vi.useFakeTimers();
+    try {
+      await cloudSyncService.prepareCloudRestore('boat-1234');
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+
+      commandDelayMs = 2 * 60 * 1000;
+      const second = cloudSyncService.prepareCloudRestore('boat-5678');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+      expect((await second).phase).toBe('ready');
+      expect(cloudSyncService.getOpenCopy()).not.toBeNull();
+      expect(run('repository', 'disconnect')).toHaveLength(2);
+    } finally {
+      commandDelayMs = 0;
+      vi.useRealTimers();
+    }
   });
 
   it('closes the copy when nothing is restored from it', async () => {

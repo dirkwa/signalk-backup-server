@@ -513,6 +513,7 @@ class CloudSyncService {
   }
 
   private automaticSyncHold(cloudSync: CloudSyncSettings | undefined): string | null {
+    if (this.isCopyInUse()) return 'a copy is open for a restore';
     const { syncTarget } = getProviderBindings(cloudSync);
     if (syncTarget.kind !== 'rclone' || !syncTarget.requiresInternet) return null;
     if (this.firstUplinkReportTimeout) return 'waiting for the internet link state';
@@ -521,9 +522,21 @@ class CloudSyncService {
       : null;
   }
 
+  /** From opening a copy until it is closed. sync-to runs with --delete, so a sync could remove what the restore still reads. */
+  isCopyInUse(): boolean {
+    return (
+      this.openCopy !== null ||
+      this.cloudRestorePhase === 'syncing' ||
+      this.cloudRestorePhase === 'listing'
+    );
+  }
+
   async syncToCloud(): Promise<void> {
     if (this.syncing) {
       throw new Error('Sync already in progress');
+    }
+    if (this.isCopyInUse()) {
+      throw new Error('A copy at the destination is open for a restore');
     }
 
     // Set syncing flag immediately so status polls see it right away
@@ -613,7 +626,7 @@ class CloudSyncService {
     try {
       bindings = await this.requireReachableDestination();
     } catch (error) {
-      this.cloudRestorePhase = 'idle';
+      this.cloudRestorePhase = this.openCopy ? 'ready' : 'idle';
       throw error;
     }
 
@@ -674,7 +687,8 @@ class CloudSyncService {
   private closeCopyWhenIdle(): void {
     if (this.openCopyTimeout) clearTimeout(this.openCopyTimeout);
     this.openCopyTimeout = setTimeout(() => {
-      if (isAnyRestoreActive()) {
+      const reopening = this.cloudRestorePhase !== 'ready';
+      if (reopening || isAnyRestoreActive()) {
         this.closeCopyWhenIdle();
         return;
       }
@@ -952,6 +966,7 @@ class CloudSyncService {
     } catch (error) {
       logger.warn({ error }, 'Failed to disconnect cloud restore repo (non-fatal)');
     }
+    if (this.afterBackupSyncPending) void this.runHeldAfterBackupSync();
   }
 
   private async runKopiaSync(
