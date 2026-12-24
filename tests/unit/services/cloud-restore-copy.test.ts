@@ -192,6 +192,7 @@ describe('while a copy is open', () => {
       await cloudSyncService.prepareCloudRestore('boat-1234');
       commandDelayMs = 1000;
       const closing = cloudSyncService.resetCloudRestore();
+      await vi.advanceTimersByTimeAsync(0);
       commandDelayMs = 0;
       commands.length = 0;
       const opening = cloudSyncService.prepareCloudRestore('boat-5678');

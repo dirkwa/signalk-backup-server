@@ -205,7 +205,8 @@ const OPEN_COPY_IDLE_MS = 30 * 60 * 1000;
 
 /** A copy at the destination, opened to restore from. */
 export interface OpenCopy {
-  client: KopiaClient;
+  /** Reading only: the copy may belong to another server. */
+  client: Pick<KopiaClient, 'restoreSnapshotWithProgress'>;
   backups: BackupMetadata[];
 }
 
@@ -962,7 +963,7 @@ class CloudSyncService {
 
   private async disconnectCloudRepo(): Promise<void> {
     this.forgetOpenCopy();
-    this.disconnecting = this.runDisconnect();
+    this.disconnecting = this.disconnecting.then(() => this.runDisconnect());
     await this.disconnecting;
     if (this.afterBackupSyncPending) void this.runHeldAfterBackupSync();
   }
