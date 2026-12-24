@@ -2,7 +2,7 @@ import { createActor, type ActorRefFrom } from 'xstate';
 import { existsSync } from 'fs';
 
 import { join } from 'path';
-import { chmod, readFile, rename, stat, writeFile } from 'fs/promises';
+import { chmod, readFile, rename, writeFile } from 'fs/promises';
 
 import { restoreMachine } from './backup-machine.js';
 import { backupService } from './backup-service.js';
@@ -31,11 +31,6 @@ export interface RestoreResult {
   backupId: string;
   error?: string;
   duration?: number;
-}
-
-// kopia gives a restored file the time it had in the backup, so a newer one was saved by the user in the meantime.
-async function savedSince(path: string, time: number): Promise<boolean> {
-  return (await stat(path)).mtimeMs >= time;
 }
 
 class RestoreService {
@@ -253,15 +248,10 @@ class RestoreService {
   private async keepingRcloneConfig(restore: () => Promise<void>): Promise<void> {
     const path = config.rcloneConfigPath;
     const current = existsSync(path) ? await readFile(path) : null;
-    const startedAt = Date.now();
     try {
       await restore();
     } finally {
-      if (
-        current &&
-        !current.equals(await readFile(path)) &&
-        !(await savedSince(path, startedAt))
-      ) {
+      if (current) {
         const next = `${path}.tmp`;
         await writeFile(next, current, { mode: 0o600 });
         await chmod(next, 0o600);
