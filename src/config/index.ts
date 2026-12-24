@@ -55,6 +55,13 @@ const configSchema = Type.Object({
   /** Set by a plugin that reports the internet link state; automatic syncs then wait for its first report. */
   uplinkReports: Type.Boolean({ default: false }),
 
+  /**
+   * Minutes a cloud sync may go without progress before it is stopped; 0 never stops it.
+   * kopia reports a copy only when a whole blob has gone up (packs are up to about 20 MB),
+   * and it sends eight at a time, so on a slow link minutes can pass between reports.
+   */
+  cloudSyncStallMinutes: Type.Integer({ minimum: 0, default: 60 }),
+
   /** Maximum upload file size in bytes (default 1GB). */
   maxUploadSize: Type.Number({ default: 1024 * 1024 * 1024 }),
 
@@ -79,6 +86,7 @@ export function loadConfig(): Config {
     rcloneConfigPath: process.env['RCLONE_CONFIG_PATH'] ?? join(dataDir, 'rclone.conf'),
     signalkVersion: process.env['SIGNALK_VERSION'] ?? 'unknown',
     uplinkReports: process.env['UPLINK_REPORTS'] === 'true',
+    cloudSyncStallMinutes: parseInt(process.env['CLOUD_SYNC_STALL_MINUTES'] ?? '60', 10),
     maxUploadSize: parseInt(process.env['MAX_UPLOAD_SIZE'] ?? String(1024 * 1024 * 1024), 10),
     logLevel: process.env['LOG_LEVEL'] ?? 'info',
     nodeEnv: process.env['NODE_ENV'] ?? 'development',
