@@ -43,7 +43,8 @@ const CA_BACKUP_DIR = '.https-ca';
 
 const HISTORY_BACKUP_DIR = '.history-backup';
 
-const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/'];
+// appstore-cache/ is refilled by signalk-server on its own and changes whenever the App Store is opened.
+const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/', 'appstore-cache/'];
 
 /**
  * Patterns that are ALWAYS excluded, regardless of user settings.
