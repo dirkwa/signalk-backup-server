@@ -174,8 +174,10 @@ export class KopiaClient {
    */
   async connectRepository(): Promise<void> {
     const args = ['repository', 'connect', 'filesystem', '--path', this.repoPath];
-    // connect writes a new config, which drops limits set earlier, e.g. on a password change.
-    if (config.kopiaCacheMb > 0) args.push(...buildCacheLimitFlags(config.kopiaCacheMb));
+    // connect writes a new config, which drops limits set earlier; it reads the flags as MiB, `cache set` as MB.
+    if (config.kopiaCacheMb > 0) {
+      args.push(...buildCacheLimitFlags(Math.floor((config.kopiaCacheMb * 1_000_000) / 1_048_576)));
+    }
 
     await this.run(args, { timeout: SHORT_TIMEOUT_MS, json: false });
 

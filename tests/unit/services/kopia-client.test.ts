@@ -225,7 +225,8 @@ describe('KopiaClient', () => {
     await kopiaClient.connectRepository();
 
     expect(calls[0]?.slice(0, 2)).toEqual(['repository', 'connect']);
-    for (const flag of buildCacheLimitFlags(500)) expect(calls[0]).toContain(flag);
+    // 500 MB are 476 MiB, the unit connect uses.
+    for (const flag of buildCacheLimitFlags(476)) expect(calls[0]).toContain(flag);
   });
 
   describe('tag construction', () => {
