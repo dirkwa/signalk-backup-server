@@ -347,6 +347,8 @@ export function kopiaSyncProgressKey(line: string): string | null {
 
 export const SYNC_STALL_CHECK_MS = 30_000;
 export const SYNC_STALL_KILL_GRACE_MS = 60_000;
+/** kopia deletes one blob at a time and prints nothing meanwhile, so each one it announces extends the limit. */
+export const SYNC_STALL_DELETE_ALLOWANCE_MS = 10_000;
 
 /**
  * Tells whether a sync has gone `limitMs` without progress. The clock starts at
@@ -356,6 +358,7 @@ export const SYNC_STALL_KILL_GRACE_MS = 60_000;
 export class SyncStallWatchdog {
   private lastKey: string | null = null;
   private lastProgressAt: number;
+  private deleteAllowanceMs = 0;
 
   constructor(
     private readonly limitMs: number,
@@ -365,6 +368,9 @@ export class SyncStallWatchdog {
   }
 
   record(line: string): void {
+    const toDelete = line.match(/Found\s+(\d+)\s+BLOBs?\s+to\s+delete/i);
+    if (toDelete) this.deleteAllowanceMs = Number(toDelete[1]) * SYNC_STALL_DELETE_ALLOWANCE_MS;
+
     const key = kopiaSyncProgressKey(line);
     if (key !== null && key !== this.lastKey) {
       this.lastKey = key;
@@ -372,8 +378,12 @@ export class SyncStallWatchdog {
     }
   }
 
+  idleMs(): number {
+    return this.now() - this.lastProgressAt;
+  }
+
   stalled(): boolean {
-    return this.limitMs > 0 && this.now() - this.lastProgressAt >= this.limitMs;
+    return this.limitMs > 0 && this.idleMs() >= this.limitMs + this.deleteAllowanceMs;
   }
 }
 
@@ -1102,13 +1112,15 @@ class CloudSyncService {
         const stallMinutes = config.cloudSyncStallMinutes;
         const watchdog = new SyncStallWatchdog(stallMinutes * 60_000);
         let stalled = false;
+        let idleMinutes = 0;
         let killTimer: NodeJS.Timeout | null = null;
         const stallTimer =
           stallMinutes > 0
             ? setInterval(() => {
                 if (stalled || !watchdog.stalled()) return;
                 stalled = true;
-                logger.warn({ stallMinutes }, 'Cloud sync made no progress, stopping it');
+                idleMinutes = Math.floor(watchdog.idleMs() / 60_000);
+                logger.warn({ idleMinutes }, 'Cloud sync made no progress, stopping it');
                 child.kill('SIGTERM');
                 killTimer = setTimeout(() => child.kill('SIGKILL'), SYNC_STALL_KILL_GRACE_MS);
                 killTimer.unref();
@@ -1161,7 +1173,7 @@ class CloudSyncService {
             return;
           }
           if (stalled) {
-            reject(new Error(`Sync stalled: no progress for ${String(stallMinutes)} min`));
+            reject(new Error(`Sync stalled: no progress for ${String(idleMinutes)} min`));
             return;
           }
           if (signal) {

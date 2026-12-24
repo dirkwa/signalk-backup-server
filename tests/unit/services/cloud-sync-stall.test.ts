@@ -91,6 +91,7 @@ import {
   cloudSyncService,
   kopiaSyncProgressKey,
   SYNC_STALL_CHECK_MS,
+  SYNC_STALL_DELETE_ALLOWANCE_MS,
   SYNC_STALL_KILL_GRACE_MS,
   SyncStallWatchdog,
 } from '../../../src/services/cloud-sync-service.js';
@@ -148,6 +149,18 @@ describe('SyncStallWatchdog', () => {
     watchdog.record('  Copied 1 blobs (20 MB), Speed: 1 MB/s, ETA: 1m');
     now = 50 * MINUTE;
     expect(watchdog.stalled()).toBe(false);
+  });
+
+  it('waits longer when kopia has blobs to delete, which it does silently', () => {
+    let now = 0;
+    const watchdog = new SyncStallWatchdog(30 * MINUTE, () => now);
+    watchdog.record('  Found 600 BLOBs to delete (1.2 GB), 296 in sync (4.8 GB)');
+    watchdog.record('Copying...');
+    const limit = 30 * MINUTE + 600 * SYNC_STALL_DELETE_ALLOWANCE_MS;
+    now = limit - 1;
+    expect(watchdog.stalled()).toBe(false);
+    now = limit;
+    expect(watchdog.stalled()).toBe(true);
   });
 
   it('never reports a stall with a limit of 0', () => {
