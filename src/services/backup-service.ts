@@ -7,7 +7,7 @@ import { Extract } from 'unzip-stream';
 import { config } from '../config/index.js';
 import { logger } from './logger.js';
 import { versionService } from './version-service.js';
-import { kopiaClient, type KopiaSnapshot } from './kopia-client.js';
+import { kopiaClient, type KopiaClient, type KopiaSnapshot } from './kopia-client.js';
 import { settingsService } from './settings-service.js';
 import { isIgnoredDir, unreadableIgnoreLines } from './ignore-match.js';
 // keeper used historyBackupService here; in signalk-backup history is
@@ -519,7 +519,12 @@ class BackupService {
       }
     }
 
-    const snapshots = await kopiaClient.listSnapshots();
+    return this.listBackupsIn(kopiaClient);
+  }
+
+  /** The backups in the repository of `client`, newest first. */
+  async listBackupsIn(client: Pick<KopiaClient, 'listSnapshots'>): Promise<BackupMetadata[]> {
+    const snapshots = await client.listSnapshots();
     return snapshots
       .map(snapshotToMetadata)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());

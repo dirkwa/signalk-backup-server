@@ -698,11 +698,24 @@ api.post(
     description: 'Manually triggers a sync of the local Kopia repository to Google Drive.',
     responses: {
       200: { description: 'Sync started' },
-      409: { description: 'Sync already in progress' },
+      409: { description: 'Sync already in progress, or a copy is open for a restore' },
       500: { description: 'Sync failed' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (cloudSyncService.isCopyInUse()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'COPY_OPEN',
+          message: 'A copy at the destination is open for a restore. Sync again afterwards.',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     try {
       // Start sync in background, respond immediately
       cloudSyncService.syncToCloud().catch((error) => {
@@ -1003,7 +1016,7 @@ api.post(
     responses: {
       202: { description: 'Restore started' },
       400: { description: 'Missing snapshotId or invalid mode' },
-      409: { description: 'Restore already in progress' },
+      409: { description: 'Restore already in progress, or no copy is open' },
       500: { description: 'Failed to start restore' },
     },
   },
@@ -1053,11 +1066,25 @@ api.post(
         return;
       }
 
+      const copy = cloudSyncService.getOpenCopy();
+      if (!copy) {
+        const response: ApiResponse<never> = {
+          success: false,
+          error: {
+            code: 'COPY_NOT_OPEN',
+            message: 'The copy is not open. Open it again with /api/cloud/restore/prepare.',
+          },
+          timestamp: new Date().toISOString(),
+        };
+        res.status(409).json(response);
+        return;
+      }
+
       const restoreMode = (mode as 'restore' | 'clone') || 'restore';
 
       // Start restore asynchronously
       restoreService
-        .restore(snapshotId)
+        .restore(snapshotId, undefined, copy)
         .then(async (result) => {
           if (result.success && restoreMode === 'clone') {
             try {
@@ -1070,13 +1097,13 @@ api.post(
           if (!result.success) {
             logger.error({ snapshotId, error: result.error }, 'Cloud restore failed');
           }
-          // Reconnect to local repo now that restore is done
-          await cloudSyncService.resetCloudRestore();
+          // Close the copy now that the restore is done
+          await cloudSyncService.closeCopy(copy);
         })
         .catch((err) => {
           logger.error({ err }, 'Unexpected error in cloud restore');
-          // Still try to reconnect to local repo on error
-          cloudSyncService.resetCloudRestore().catch(() => {});
+          // Still close the copy on error
+          cloudSyncService.closeCopy(copy).catch(() => {});
         });
 
       const response: ApiResponse<{
@@ -1125,12 +1152,14 @@ api.get(
     const response: ApiResponse<{
       cloudPhase: string;
       cloudError: string | null;
+      copyOpen: boolean;
       restore: RestoreProgress | null;
     }> = {
       success: true,
       data: {
         cloudPhase: cloudProgress.phase,
         cloudError: cloudProgress.error,
+        copyOpen: cloudSyncService.getOpenCopy() !== null,
         restore: restoreProgress,
       },
       timestamp: new Date().toISOString(),
@@ -1150,9 +1179,23 @@ api.post(
     description: 'Resets the cloud restore state machine after completion or failure.',
     responses: {
       200: { description: 'State reset' },
+      409: { description: 'The copy is being opened, or a restore is reading from it' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (restoreService.isRestoring() || cloudSyncService.isOpeningCopy()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'COPY_IN_USE',
+          message: 'The copy is being opened, or a restore is reading from it',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     await cloudSyncService.resetCloudRestore();
 
     const response: ApiResponse<{ message: string }> = {

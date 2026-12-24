@@ -30,8 +30,13 @@ import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-serv
 import { localFsService } from './local-fs-service.js';
 import type { UplinkState } from '../schemas/cloud.js';
 import { smbAuthService, RCLONE_SMB_REMOTE_NAME } from './smb-auth-service.js';
-import { kopiaClient } from './kopia-client.js';
-import type { CloudRestorePhase, CloudRestorePrepareResult } from '../types/backup.js';
+import { KopiaClient } from './kopia-client.js';
+import { isAnyRestoreActive } from './restore-lock.js';
+import type {
+  BackupMetadata,
+  CloudRestorePhase,
+  CloudRestorePrepareResult,
+} from '../types/backup.js';
 
 /**
  * Provider-agnostic auth status. Each provider's auth-service must
@@ -194,6 +199,16 @@ const CLOUD_RESTORE_CONFIG_PATH = config.kopiaConfigPath + '-cloud-restore';
 // take more than a couple of minutes even on a slow LTE link. Capped so a
 // hung rclone subprocess can't wedge a restore forever.
 const CLOUD_CONNECT_TIMEOUT_MS = 5 * 60 * 1000;
+
+// Closes a copy nobody restored from, such as after the browser was closed.
+const OPEN_COPY_IDLE_MS = 30 * 60 * 1000;
+
+/** A copy at the destination, opened to restore from. */
+export interface OpenCopy {
+  /** Reading only: the copy may belong to another server. */
+  client: Pick<KopiaClient, 'restoreSnapshotWithProgress'>;
+  backups: BackupMetadata[];
+}
 
 const CONNECTIVITY_TIMEOUT_MS = 5000;
 
@@ -391,6 +406,9 @@ class CloudSyncService {
   // Cloud restore state
   private cloudRestorePhase: CloudRestorePhase = 'idle';
   private cloudRestoreError: string | null = null;
+  private openCopy: OpenCopy | null = null;
+  private openCopyTimeout: NodeJS.Timeout | null = null;
+  private disconnecting: Promise<void> = Promise.resolve();
 
   async getStatus(): Promise<CloudSyncStatus> {
     const settings = await settingsService.get();
@@ -497,6 +515,7 @@ class CloudSyncService {
   }
 
   private automaticSyncHold(cloudSync: CloudSyncSettings | undefined): string | null {
+    if (this.isCopyInUse()) return 'a copy is open for a restore';
     const { syncTarget } = getProviderBindings(cloudSync);
     if (syncTarget.kind !== 'rclone' || !syncTarget.requiresInternet) return null;
     if (this.firstUplinkReportTimeout) return 'waiting for the internet link state';
@@ -505,9 +524,21 @@ class CloudSyncService {
       : null;
   }
 
+  isOpeningCopy(): boolean {
+    return this.cloudRestorePhase === 'syncing' || this.cloudRestorePhase === 'listing';
+  }
+
+  /** From opening a copy until it is closed. sync-to runs with --delete, so a sync could remove what the restore still reads. */
+  isCopyInUse(): boolean {
+    return this.openCopy !== null || this.isOpeningCopy();
+  }
+
   async syncToCloud(): Promise<void> {
     if (this.syncing) {
       throw new Error('Sync already in progress');
+    }
+    if (this.isCopyInUse()) {
+      throw new Error('A copy at the destination is open for a restore');
     }
 
     // Set syncing flag immediately so status polls see it right away
@@ -583,38 +614,39 @@ class CloudSyncService {
     if (this.syncing) {
       throw new Error('Sync already in progress');
     }
-
-    const settings = await settingsService.get();
-    const provider = settings.cloudSync?.provider ?? 'gdrive';
-    const bindings = getProviderBindings(settings.cloudSync);
-    const authStatus = await bindings.authService.getStatus();
-    if (!authStatus.connected) {
-      throw new Error(`Cloud provider not connected: ${provider}`);
+    if (this.isOpeningCopy()) {
+      throw new Error('Opening a copy is already in progress');
     }
-
-    if (bindings.syncTarget.kind === 'rclone' && bindings.syncTarget.requiresInternet) {
-      const online = await this.refreshInternetAvailability();
-      if (!online) {
-        throw new Error('No internet connection available');
-      }
+    if (isAnyRestoreActive()) {
+      throw new Error('A restore is already in progress');
     }
 
     this.cloudRestorePhase = 'syncing';
     this.cloudRestoreError = null;
+    // No restore may start from an earlier copy while it is being replaced.
+    this.forgetOpenCopy();
+
+    let bindings: ProviderBindings;
+    try {
+      bindings = await this.requireReachableDestination();
+    } catch (error) {
+      await this.resetCloudRestore();
+      throw error;
+    }
 
     try {
-      // Connect to the cloud repo so we can list its snapshots
-      await this.connectToCloudRepo(folder, password, bindings);
+      const client = await this.connectToCloudRepo(folder, password, bindings);
 
-      // List snapshots from the cloud repository
       this.cloudRestorePhase = 'listing';
 
       // Lazy import to avoid circular dependency
       const { backupService } = await import('./backup-service.js');
-      const snapshots = await backupService.listBackups();
+      const backups = await backupService.listBackupsIn(client);
 
+      this.openCopy = { client, backups };
+      this.closeWhenIdle(this.openCopy);
       this.cloudRestorePhase = 'ready';
-      return { phase: 'ready', snapshots };
+      return { phase: 'ready', snapshots: backups };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.cloudRestorePhase = 'failed';
@@ -636,6 +668,53 @@ class CloudSyncService {
         error: isPasswordError ? 'Wrong recovery password. Please check and try again.' : message,
       };
     }
+  }
+
+  private async requireReachableDestination(): Promise<ProviderBindings> {
+    const settings = await settingsService.get();
+    const provider = settings.cloudSync?.provider ?? 'gdrive';
+    const bindings = getProviderBindings(settings.cloudSync);
+    const authStatus = await bindings.authService.getStatus();
+    if (!authStatus.connected) {
+      throw new Error(`Cloud provider not connected: ${provider}`);
+    }
+
+    if (bindings.syncTarget.kind === 'rclone' && bindings.syncTarget.requiresInternet) {
+      const online = await this.refreshInternetAvailability();
+      if (!online) {
+        throw new Error('No internet connection available');
+      }
+    }
+    return bindings;
+  }
+
+  private closeWhenIdle(copy: OpenCopy): void {
+    this.openCopyTimeout = setTimeout(() => {
+      if (isAnyRestoreActive()) {
+        this.closeWhenIdle(copy);
+        return;
+      }
+      logger.info('Closing the copy opened for a restore: nothing was restored from it');
+      void this.closeCopy(copy);
+    }, OPEN_COPY_IDLE_MS);
+    this.openCopyTimeout.unref();
+  }
+
+  private forgetOpenCopy(): void {
+    this.openCopy = null;
+    if (this.openCopyTimeout) {
+      clearTimeout(this.openCopyTimeout);
+      this.openCopyTimeout = null;
+    }
+  }
+
+  /** Closes `copy` unless another one has been opened, or is being opened, since. */
+  async closeCopy(copy: OpenCopy): Promise<void> {
+    if (this.openCopy === copy) await this.resetCloudRestore();
+  }
+
+  getOpenCopy(): OpenCopy | null {
+    return this.openCopy;
   }
 
   getCloudRestoreProgress(): { phase: CloudRestorePhase; error: string | null } {
@@ -820,92 +899,77 @@ class CloudSyncService {
     }
   }
 
-  /**
-   * Connect to a cloud repository for restore using a separate kopia config.
-   * The local repo connection is NOT disturbed — backups continue normally.
-   * Sets kopia-client overrides so listBackups/restoreSnapshot use the cloud repo.
-   */
+  /** Opens the copy with a config file of its own, so the local repository stays connected for backups. */
   private async connectToCloudRepo(
     folder: string,
     password: string | undefined,
     bindings: ProviderBindings
-  ): Promise<void> {
-    if (this.syncing) {
-      throw new Error('Sync already in progress');
-    }
-
-    this.syncing = true;
+  ): Promise<KopiaClient> {
     logger.info({ folder, hasCustomPassword: !!password }, 'Connecting to cloud repository');
 
+    const effectivePassword = password ?? (await settingsService.getKopiaPassword());
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      KOPIA_CONFIG_PATH: CLOUD_RESTORE_CONFIG_PATH,
+      KOPIA_PASSWORD: effectivePassword,
+    };
+
+    // A disconnect removes the config file by its path, also one written after it started.
+    await this.disconnecting;
+
+    // Disconnect any previous cloud restore connection
     try {
-      const effectivePassword = password ?? (await settingsService.getKopiaPassword());
-
-      const env: Record<string, string> = {
-        ...(process.env as Record<string, string>),
-        KOPIA_CONFIG_PATH: CLOUD_RESTORE_CONFIG_PATH,
-        KOPIA_PASSWORD: effectivePassword,
-      };
-
-      // Disconnect any previous cloud restore connection
-      try {
-        await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-          env,
-          timeout: 30000,
-        });
-      } catch {
-        // May not be connected, ignore
-      }
-
-      // Connect to the destination repo using a separate kopia config so the
-      // local repo's connection isn't disturbed.  Credentials ARE persisted
-      // so subsequent kopia commands (snapshot list, snapshot restore) can
-      // start their own helper process (rclone, fs walker, …). The separate
-      // config file is cleaned up on disconnect.
-      const args =
-        bindings.syncTarget.kind === 'rclone'
-          ? [
-              'repository',
-              'connect',
-              'rclone',
-              '--remote-path',
-              bindings.syncTarget.remotePath(folder),
-              '--rclone-exe',
-              config.rcloneBinaryPath,
-              '--rclone-startup-timeout=120s',
-              `--rclone-args=--config=${config.rcloneConfigPath}`,
-            ]
-          : [
-              'repository',
-              'connect',
-              'filesystem',
-              '--path',
-              bindings.syncTarget.installPath(folder),
-            ];
-
-      await execFile(config.kopiaBinaryPath, args, {
+      await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
         env,
-        timeout: CLOUD_CONNECT_TIMEOUT_MS,
+        timeout: 30000,
       });
-
-      // Set overrides so kopia-client commands (listBackups, restoreSnapshot) use cloud repo
-      kopiaClient.setCloudOverrides(CLOUD_RESTORE_CONFIG_PATH, effectivePassword);
-
-      logger.info({ folder, kind: bindings.syncTarget.kind }, 'Connected to restore repository');
-    } catch (error) {
-      this.syncing = false;
-      throw error;
+    } catch {
+      // May not be connected, ignore
     }
+
+    // Credentials ARE persisted so subsequent kopia commands (snapshot
+    // list, snapshot restore) can start their own helper process (rclone,
+    // fs walker, …). The config file is cleaned up on disconnect.
+    const args =
+      bindings.syncTarget.kind === 'rclone'
+        ? [
+            'repository',
+            'connect',
+            'rclone',
+            '--remote-path',
+            bindings.syncTarget.remotePath(folder),
+            '--rclone-exe',
+            config.rcloneBinaryPath,
+            '--rclone-startup-timeout=120s',
+            `--rclone-args=--config=${config.rcloneConfigPath}`,
+          ]
+        : [
+            'repository',
+            'connect',
+            'filesystem',
+            '--path',
+            bindings.syncTarget.installPath(folder),
+          ];
+
+    await execFile(config.kopiaBinaryPath, args, {
+      env,
+      timeout: CLOUD_CONNECT_TIMEOUT_MS,
+    });
+
+    logger.info({ folder, kind: bindings.syncTarget.kind }, 'Connected to restore repository');
+    return new KopiaClient({ configPath: CLOUD_RESTORE_CONFIG_PATH, password: effectivePassword });
   }
 
-  /**
-   * Disconnect the cloud restore connection and clear kopia-client overrides.
-   * The local repo connection was never disturbed, so no reconnection needed.
-   */
   private async disconnectCloudRepo(): Promise<void> {
-    try {
-      // Clear kopia-client overrides first so any concurrent commands use local repo
-      kopiaClient.clearCloudOverrides();
+    this.forgetOpenCopy();
+    this.disconnecting = this.disconnecting.then(() => this.runDisconnect());
+    await this.disconnecting;
+    if (this.afterBackupSyncPending) void this.runHeldAfterBackupSync();
+  }
 
+  private async runDisconnect(): Promise<void> {
+    try {
       const env: Record<string, string> = {
         ...(process.env as Record<string, string>),
         KOPIA_CONFIG_PATH: CLOUD_RESTORE_CONFIG_PATH,
@@ -920,8 +984,6 @@ class CloudSyncService {
       logger.info('Disconnected from cloud repository');
     } catch (error) {
       logger.warn({ error }, 'Failed to disconnect cloud restore repo (non-fatal)');
-    } finally {
-      this.syncing = false;
     }
   }
 

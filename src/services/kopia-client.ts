@@ -107,25 +107,18 @@ export class KopiaEntryNotFoundError extends Error {
   }
 }
 
-class KopiaClient {
+/** Commands against one repository: the local one by default, or a copy opened with its own config file. */
+export class KopiaClient {
   private readonly binaryPath: string;
   private readonly repoPath: string;
   private readonly configPath: string;
-  private password: string = '';
+  private password: string;
 
-  /**
-   * Temporary overrides for cloud restore — when set, all kopia commands
-   * use the cloud config/password instead of the local one. This lets
-   * cloud restore list + restore snapshots from the cloud repo without
-   * disturbing the main local kopia connection.
-   */
-  private configPathOverride: string | null = null;
-  private passwordOverride: string | null = null;
-
-  constructor() {
+  constructor(private readonly copy?: { configPath: string; password: string }) {
     this.binaryPath = config.kopiaBinaryPath;
     this.repoPath = config.kopiaRepoPath;
-    this.configPath = config.kopiaConfigPath;
+    this.configPath = copy?.configPath ?? config.kopiaConfigPath;
+    this.password = copy?.password ?? '';
   }
 
   /**
@@ -134,23 +127,6 @@ class KopiaClient {
    */
   setPassword(password: string): void {
     this.password = password;
-  }
-
-  /**
-   * Set temporary config/password overrides for cloud restore.
-   * While active, all kopia commands use the cloud repository connection.
-   */
-  setCloudOverrides(cloudConfigPath: string, cloudPassword: string): void {
-    this.configPathOverride = cloudConfigPath;
-    this.passwordOverride = cloudPassword;
-  }
-
-  /**
-   * Clear cloud overrides, reverting to the local repository connection.
-   */
-  clearCloudOverrides(): void {
-    this.configPathOverride = null;
-    this.passwordOverride = null;
   }
 
   /**
@@ -358,8 +334,8 @@ class KopiaClient {
 
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
-      KOPIA_CONFIG_PATH: this.configPathOverride ?? this.configPath,
-      KOPIA_PASSWORD: this.passwordOverride ?? this.password,
+      KOPIA_CONFIG_PATH: this.configPath,
+      KOPIA_PASSWORD: this.password,
     };
 
     logger.debug({ cmd: this.binaryPath, args }, 'Running kopia restore with progress');
@@ -557,8 +533,8 @@ class KopiaClient {
   showFileByObjectId(objectId: string): Readable {
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
-      KOPIA_CONFIG_PATH: this.configPathOverride ?? this.configPath,
-      KOPIA_PASSWORD: this.passwordOverride ?? this.password,
+      KOPIA_CONFIG_PATH: this.configPath,
+      KOPIA_PASSWORD: this.password,
     };
 
     logger.debug({ objectId }, 'Streaming kopia show by objectId');
@@ -636,7 +612,7 @@ class KopiaClient {
     // When connected to a cloud repo via rclone, each kopia command starts a
     // new rclone subprocess that must authenticate with Google Drive. Short
     // timeouts (30s) aren't enough — use the default (10min) as a floor.
-    if (this.configPathOverride && timeout < DEFAULT_TIMEOUT_MS) {
+    if (this.copy && timeout < DEFAULT_TIMEOUT_MS) {
       timeout = DEFAULT_TIMEOUT_MS;
     }
 
@@ -647,8 +623,8 @@ class KopiaClient {
 
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
-      KOPIA_CONFIG_PATH: this.configPathOverride ?? this.configPath,
-      KOPIA_PASSWORD: this.passwordOverride ?? this.password,
+      KOPIA_CONFIG_PATH: this.configPath,
+      KOPIA_PASSWORD: this.password,
     };
 
     // change-password passes the new password in argv (the only kopia command
