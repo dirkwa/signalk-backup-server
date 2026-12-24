@@ -40,6 +40,7 @@ class RestoreService {
   private source: Pick<typeof kopiaClient, 'restoreSnapshotWithProgress'> = kopiaClient;
   private safetyBackupId: string | null = null;
   private startTime: number = 0;
+  private starting = false;
 
   /** Restores from the local repository, or from `copy`; the safety backup is always a local one. */
   async restore(
@@ -65,9 +66,16 @@ class RestoreService {
 
     this.startTime = Date.now();
 
-    const backup = copy
-      ? copy.backups.find((b) => b.id === backupId)
-      : await backupService.getBackup(backupId);
+    // Reserved before the first await, or a second restore could replace this one's backup and source.
+    this.starting = true;
+    let backup: BackupMetadata | null | undefined;
+    try {
+      backup = copy
+        ? copy.backups.find((b) => b.id === backupId)
+        : await backupService.getBackup(backupId);
+    } finally {
+      this.starting = false;
+    }
     if (!backup) {
       return {
         success: false,
@@ -172,7 +180,8 @@ class RestoreService {
   isRestoring(): boolean {
     const state = this.getState();
     return (
-      state !== 'idle' && state !== 'completed' && state !== 'failed' && state !== 'rolled_back'
+      this.starting ||
+      (state !== 'idle' && state !== 'completed' && state !== 'failed' && state !== 'rolled_back')
     );
   }
 

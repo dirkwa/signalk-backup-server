@@ -407,6 +407,7 @@ class CloudSyncService {
   private cloudRestoreError: string | null = null;
   private openCopy: OpenCopy | null = null;
   private openCopyTimeout: NodeJS.Timeout | null = null;
+  private disconnecting: Promise<void> = Promise.resolve();
 
   async getStatus(): Promise<CloudSyncStatus> {
     const settings = await settingsService.get();
@@ -913,6 +914,9 @@ class CloudSyncService {
       KOPIA_PASSWORD: effectivePassword,
     };
 
+    // A disconnect removes the config file by its path, also one written after it started.
+    await this.disconnecting;
+
     // Disconnect any previous cloud restore connection
     try {
       await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
@@ -958,6 +962,12 @@ class CloudSyncService {
 
   private async disconnectCloudRepo(): Promise<void> {
     this.forgetOpenCopy();
+    this.disconnecting = this.runDisconnect();
+    await this.disconnecting;
+    if (this.afterBackupSyncPending) void this.runHeldAfterBackupSync();
+  }
+
+  private async runDisconnect(): Promise<void> {
     try {
       const env: Record<string, string> = {
         ...(process.env as Record<string, string>),
@@ -974,7 +984,6 @@ class CloudSyncService {
     } catch (error) {
       logger.warn({ error }, 'Failed to disconnect cloud restore repo (non-fatal)');
     }
-    if (this.afterBackupSyncPending) void this.runHeldAfterBackupSync();
   }
 
   private async runKopiaSync(

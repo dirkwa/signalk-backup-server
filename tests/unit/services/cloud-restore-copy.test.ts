@@ -173,6 +173,40 @@ describe('while a copy is open', () => {
     ]);
   });
 
+  it('does not start next to a local restore that is still looking up its backup', async () => {
+    await cloudSyncService.prepareCloudRestore('boat-1234');
+    const copy = cloudSyncService.getOpenCopy();
+
+    const local = restoreService.restore('unknown');
+    expect(await restoreService.restore('in-copy', undefined, copy ?? undefined)).toMatchObject({
+      success: false,
+      error: 'A restore operation is already in progress',
+    });
+    expect(await local).toMatchObject({ success: false, error: 'Backup not found' });
+    expect(restoreService.isRestoring()).toBe(false);
+  });
+
+  it('is opened only after an earlier disconnect has finished', async () => {
+    vi.useFakeTimers();
+    try {
+      await cloudSyncService.prepareCloudRestore('boat-1234');
+      commandDelayMs = 1000;
+      const closing = cloudSyncService.resetCloudRestore();
+      commandDelayMs = 0;
+      commands.length = 0;
+      const opening = cloudSyncService.prepareCloudRestore('boat-5678');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(run('repository', 'connect')).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await closing;
+      expect((await opening).phase).toBe('ready');
+    } finally {
+      commandDelayMs = 0;
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses a backup that is not in the copy', async () => {
     await cloudSyncService.prepareCloudRestore('boat-1234');
     const copy = cloudSyncService.getOpenCopy();
