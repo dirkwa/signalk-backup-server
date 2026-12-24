@@ -18,6 +18,7 @@ vi.mock('../../../src/config/index.js', () => ({
     kopiaBinaryPath: '/usr/local/bin/kopia',
     kopiaRepoPath: '/data/backups/kopia-repo',
     kopiaConfigPath: '/app/config/kopia',
+    kopiaCacheMb: 500,
     logLevel: 'info',
     nodeEnv: 'test',
   },
@@ -55,7 +56,7 @@ const {
   parseKopiaLsOutput,
   KopiaEntryNotFoundError,
   redactValueFlags,
-  buildCacheLimitArgs,
+  buildCacheLimitFlags,
   KOPIA_LOG_LIMIT_ARGS,
 } = await import(
   '../../../src/services/kopia-client.js'
@@ -183,9 +184,7 @@ describe('KopiaClient', () => {
 
   describe('cache and log limits', () => {
     it('splits the budget evenly, soft limit at half the hard one', () => {
-      expect(buildCacheLimitArgs(500)).toEqual([
-        'cache',
-        'set',
+      expect(buildCacheLimitFlags(500)).toEqual([
         '--content-cache-size-mb=125',
         '--content-cache-size-limit-mb=250',
         '--metadata-cache-size-mb=125',
@@ -194,8 +193,8 @@ describe('KopiaClient', () => {
     });
 
     it('never asks kopia for a zero-sized cache', () => {
-      expect(buildCacheLimitArgs(1)).toContain('--content-cache-size-limit-mb=1');
-      expect(buildCacheLimitArgs(1)).toContain('--content-cache-size-mb=1');
+      expect(buildCacheLimitFlags(1)).toContain('--content-cache-size-limit-mb=1');
+      expect(buildCacheLimitFlags(1)).toContain('--content-cache-size-mb=1');
     });
 
     it('caps the log directories on every command', async () => {
@@ -210,8 +209,23 @@ describe('KopiaClient', () => {
 
       expect(calls).toHaveLength(1);
       expect(calls[0]?.slice(0, 2)).toEqual(['cache', 'set']);
+      expect(calls[0]).toContain('--no-auto-maintenance');
       for (const flag of KOPIA_LOG_LIMIT_ARGS) expect(calls[0]).toContain(flag);
     });
+  });
+
+  it('keeps the cache limits when it connects again', async () => {
+    const calls: string[][] = [];
+    mockedExecFile.mockImplementation((_cmd, args, _opts, cb) => {
+      calls.push([...((args as readonly string[] | undefined) ?? [])]);
+      if (typeof cb === 'function') cb(null, '{}', '');
+      return {} as ReturnType<typeof execFile>;
+    });
+
+    await kopiaClient.connectRepository();
+
+    expect(calls[0]?.slice(0, 2)).toEqual(['repository', 'connect']);
+    for (const flag of buildCacheLimitFlags(500)) expect(calls[0]).toContain(flag);
   });
 
   describe('tag construction', () => {

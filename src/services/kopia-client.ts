@@ -25,15 +25,13 @@ export const KOPIA_LOG_LIMIT_ARGS: readonly string[] = [
 ];
 
 /**
- * `kopia cache set` arguments for a total budget in MiB: half each for content
- * and metadata as the hard limit, a quarter each as the soft limit kopia sweeps to.
+ * Cache size flags for a total budget in MiB: half each for content and metadata
+ * as the hard limit, a quarter each as the soft limit kopia sweeps to.
  */
-export function buildCacheLimitArgs(totalMb: number): string[] {
+export function buildCacheLimitFlags(totalMb: number): string[] {
   const hard = Math.max(1, Math.floor(totalMb / 2));
   const soft = Math.max(1, Math.floor(hard / 2));
   return [
-    'cache',
-    'set',
     `--content-cache-size-mb=${String(soft)}`,
     `--content-cache-size-limit-mb=${String(hard)}`,
     `--metadata-cache-size-mb=${String(soft)}`,
@@ -176,6 +174,8 @@ export class KopiaClient {
    */
   async connectRepository(): Promise<void> {
     const args = ['repository', 'connect', 'filesystem', '--path', this.repoPath];
+    // connect writes a new config, which drops limits set earlier, e.g. on a password change.
+    if (config.kopiaCacheMb > 0) args.push(...buildCacheLimitFlags(config.kopiaCacheMb));
 
     await this.run(args, { timeout: SHORT_TIMEOUT_MS, json: false });
 
@@ -223,7 +223,9 @@ export class KopiaClient {
   // The repository is a local filesystem one, so the cache mostly holds a second
   // copy of blobs on the same disk; kopia's defaults let it grow to about 10 GB.
   async setCacheLimits(totalMb: number): Promise<void> {
-    await this.run(buildCacheLimitArgs(totalMb), { timeout: SHORT_TIMEOUT_MS, json: false });
+    // Maintenance that happens to be due would run inside this short timeout and be killed.
+    const args = ['cache', 'set', ...buildCacheLimitFlags(totalMb), '--no-auto-maintenance'];
+    await this.run(args, { timeout: SHORT_TIMEOUT_MS, json: false });
     logger.info({ totalMb }, 'Kopia cache limits set');
   }
 
