@@ -58,7 +58,7 @@ describe('restore keeps the current destination credentials', () => {
 
     expect(await readFile(mockConfig.rcloneConfigPath, 'utf-8')).toBe('[current]');
     expect((await stat(mockConfig.rcloneConfigPath)).mode & 0o777).toBe(0o600);
-    expect(await readdir(dir)).not.toContain('rclone.conf.tmp');
+    expect(await readdir(dir)).not.toContain('rclone.conf.kept');
   });
 
   it('puts it back when the restore fails halfway', async () => {

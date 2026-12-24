@@ -247,16 +247,15 @@ class RestoreService {
   // Backups made before rclone.conf was excluded hold the credentials of that time; restoring them would disconnect the destination.
   private async keepingRcloneConfig(restore: () => Promise<void>): Promise<void> {
     const path = config.rcloneConfigPath;
-    const current = existsSync(path) ? await readFile(path) : null;
+    if (!existsSync(path)) return restore();
+    // Kept on disk before the restore starts: renaming it back works even when the restore filled the disk.
+    const kept = `${path}.kept`;
+    await writeFile(kept, await readFile(path), { mode: 0o600 });
+    await chmod(kept, 0o600);
     try {
       await restore();
     } finally {
-      if (current) {
-        const next = `${path}.tmp`;
-        await writeFile(next, current, { mode: 0o600 });
-        await chmod(next, 0o600);
-        await rename(next, path);
-      }
+      await rename(kept, path);
     }
   }
 
