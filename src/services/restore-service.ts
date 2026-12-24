@@ -93,7 +93,7 @@ class RestoreService {
 
     try {
       await this.executePrepare();
-      await this.executeExtract();
+      await this.keepingRcloneConfig(() => this.executeExtract());
       await this.executeNpmInstall();
       await this.executeRestart();
       await this.executeVerify();
@@ -242,6 +242,18 @@ class RestoreService {
 
     this.actor?.send({ type: 'EXTRACT_COMPLETE' });
     logger.info('Backup snapshot restored successfully');
+  }
+
+  // Backups made before rclone.conf was excluded hold the credentials of that time; restoring them would disconnect the destination.
+  private async keepingRcloneConfig(restore: () => Promise<void>): Promise<void> {
+    const current = existsSync(config.rcloneConfigPath)
+      ? await readFile(config.rcloneConfigPath)
+      : null;
+    try {
+      await restore();
+    } finally {
+      if (current) await writeFile(config.rcloneConfigPath, current, { mode: 0o600 });
+    }
   }
 
   private async executeNpmInstall(): Promise<void> {
