@@ -522,13 +522,13 @@ class CloudSyncService {
       : null;
   }
 
+  isOpeningCopy(): boolean {
+    return this.cloudRestorePhase === 'syncing' || this.cloudRestorePhase === 'listing';
+  }
+
   /** From opening a copy until it is closed. sync-to runs with --delete, so a sync could remove what the restore still reads. */
   isCopyInUse(): boolean {
-    return (
-      this.openCopy !== null ||
-      this.cloudRestorePhase === 'syncing' ||
-      this.cloudRestorePhase === 'listing'
-    );
+    return this.openCopy !== null || this.isOpeningCopy();
   }
 
   async syncToCloud(): Promise<void> {
@@ -612,7 +612,7 @@ class CloudSyncService {
     if (this.syncing) {
       throw new Error('Sync already in progress');
     }
-    if (this.cloudRestorePhase === 'syncing' || this.cloudRestorePhase === 'listing') {
+    if (this.isOpeningCopy()) {
       throw new Error('Opening a copy is already in progress');
     }
     if (isAnyRestoreActive()) {
@@ -621,12 +621,14 @@ class CloudSyncService {
 
     this.cloudRestorePhase = 'syncing';
     this.cloudRestoreError = null;
+    // No restore may start from an earlier copy while it is being replaced.
+    this.forgetOpenCopy();
 
     let bindings: ProviderBindings;
     try {
       bindings = await this.requireReachableDestination();
     } catch (error) {
-      this.cloudRestorePhase = this.openCopy ? 'ready' : 'idle';
+      await this.resetCloudRestore();
       throw error;
     }
 
@@ -640,7 +642,7 @@ class CloudSyncService {
       const backups = await backupService.listBackupsIn(client);
 
       this.openCopy = { client, backups };
-      this.closeCopyWhenIdle();
+      this.closeWhenIdle(this.openCopy);
       this.cloudRestorePhase = 'ready';
       return { phase: 'ready', snapshots: backups };
     } catch (error) {
@@ -684,18 +686,29 @@ class CloudSyncService {
     return bindings;
   }
 
-  private closeCopyWhenIdle(): void {
-    if (this.openCopyTimeout) clearTimeout(this.openCopyTimeout);
+  private closeWhenIdle(copy: OpenCopy): void {
     this.openCopyTimeout = setTimeout(() => {
-      const reopening = this.cloudRestorePhase !== 'ready';
-      if (reopening || isAnyRestoreActive()) {
-        this.closeCopyWhenIdle();
+      if (isAnyRestoreActive()) {
+        this.closeWhenIdle(copy);
         return;
       }
       logger.info('Closing the copy opened for a restore: nothing was restored from it');
-      void this.resetCloudRestore();
+      void this.closeCopy(copy);
     }, OPEN_COPY_IDLE_MS);
     this.openCopyTimeout.unref();
+  }
+
+  private forgetOpenCopy(): void {
+    this.openCopy = null;
+    if (this.openCopyTimeout) {
+      clearTimeout(this.openCopyTimeout);
+      this.openCopyTimeout = null;
+    }
+  }
+
+  /** Closes `copy` unless another one has been opened, or is being opened, since. */
+  async closeCopy(copy: OpenCopy): Promise<void> {
+    if (this.openCopy === copy) await this.resetCloudRestore();
   }
 
   getOpenCopy(): OpenCopy | null {
@@ -901,7 +914,6 @@ class CloudSyncService {
     };
 
     // Disconnect any previous cloud restore connection
-    this.openCopy = null;
     try {
       await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
         env,
@@ -945,11 +957,7 @@ class CloudSyncService {
   }
 
   private async disconnectCloudRepo(): Promise<void> {
-    this.openCopy = null;
-    if (this.openCopyTimeout) {
-      clearTimeout(this.openCopyTimeout);
-      this.openCopyTimeout = null;
-    }
+    this.forgetOpenCopy();
     try {
       const env: Record<string, string> = {
         ...(process.env as Record<string, string>),

@@ -105,6 +105,7 @@ vi.mock('child_process', () => ({
 const { cloudSyncService } = await import('../../../src/services/cloud-sync-service.js');
 const { backupService } = await import('../../../src/services/backup-service.js');
 const { restoreService } = await import('../../../src/services/restore-service.js');
+const { localFsService } = await import('../../../src/services/local-fs-service.js');
 
 const run = (...name: string[]): Command[] =>
   commands.filter((c) => name.every((part, i) => c.args[i] === part));
@@ -117,6 +118,7 @@ beforeEach(async () => {
   mockConfig.dataDir = dir;
   commands.length = 0;
   processRunning = null;
+  vi.mocked(localFsService.getStatus).mockClear();
 });
 
 afterEach(async () => {
@@ -201,14 +203,17 @@ describe('while a copy is open', () => {
     });
   });
 
-  it('is not closed by the timer of an earlier copy while it is being opened', async () => {
+  it('is not touched by the timer or the restore of an earlier copy', async () => {
     vi.useFakeTimers();
     try {
       await cloudSyncService.prepareCloudRestore('boat-1234');
+      const first = cloudSyncService.getOpenCopy();
       await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
 
       commandDelayMs = 2 * 60 * 1000;
       const second = cloudSyncService.prepareCloudRestore('boat-5678');
+      expect(cloudSyncService.getOpenCopy()).toBeNull();
+      if (first) await cloudSyncService.closeCopy(first);
       await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
       expect((await second).phase).toBe('ready');
@@ -218,6 +223,30 @@ describe('while a copy is open', () => {
       commandDelayMs = 0;
       vi.useRealTimers();
     }
+  });
+
+  it('runs the held sync when the destination turns out to be unreachable', async () => {
+    let fail = (_error: Error): void => undefined;
+    vi.mocked(localFsService.getStatus).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    );
+    const opening = cloudSyncService.prepareCloudRestore('boat-1234');
+    await vi.waitFor(() => {
+      expect(localFsService.getStatus).toHaveBeenCalled();
+    });
+    expect(await cloudSyncService.onBackupComplete()).toMatchObject({ result: 'skipped' });
+
+    fail(new Error('drive unplugged'));
+    await expect(opening).rejects.toThrow('drive unplugged');
+
+    expect(cloudSyncService.isCopyInUse()).toBe(false);
+    await vi.waitFor(() => {
+      expect(run('repository', 'sync-to')).toHaveLength(1);
+    });
+    processRunning?.();
+    await vi.waitFor(async () => {
+      expect((await cloudSyncService.getStatus()).syncing).toBe(false);
+    });
   });
 
   it('closes the copy when nothing is restored from it', async () => {

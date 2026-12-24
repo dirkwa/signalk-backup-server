@@ -1098,12 +1098,12 @@ api.post(
             logger.error({ snapshotId, error: result.error }, 'Cloud restore failed');
           }
           // Close the copy now that the restore is done
-          await cloudSyncService.resetCloudRestore();
+          await cloudSyncService.closeCopy(copy);
         })
         .catch((err) => {
           logger.error({ err }, 'Unexpected error in cloud restore');
           // Still close the copy on error
-          cloudSyncService.resetCloudRestore().catch(() => {});
+          cloudSyncService.closeCopy(copy).catch(() => {});
         });
 
       const response: ApiResponse<{
@@ -1179,16 +1179,16 @@ api.post(
     description: 'Resets the cloud restore state machine after completion or failure.',
     responses: {
       200: { description: 'State reset' },
-      409: { description: 'A restore is reading from the copy' },
+      409: { description: 'The copy is being opened, or a restore is reading from it' },
     },
   },
   async (_req: Request, res: Response) => {
-    if (restoreService.isRestoring()) {
+    if (restoreService.isRestoring() || cloudSyncService.isOpeningCopy()) {
       const response: ApiResponse<never> = {
         success: false,
         error: {
-          code: 'RESTORE_IN_PROGRESS',
-          message: 'A restore operation is in progress',
+          code: 'COPY_IN_USE',
+          message: 'The copy is being opened, or a restore is reading from it',
         },
         timestamp: new Date().toISOString(),
       };
