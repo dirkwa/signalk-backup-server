@@ -66,7 +66,7 @@ const configSchema = Type.Object({
   maxUploadSize: Type.Number({ default: 1024 * 1024 * 1024 }),
 
   /**
-   * Disk kopia may use for its cache, in MiB; 0 keeps kopia's own defaults
+   * Disk kopia may use for its cache, in MB; 0 keeps kopia's own defaults
    * (5 GB content + 5 GB metadata, sized for remote repositories).
    */
   kopiaCacheMb: Type.Integer({ minimum: 0, default: 500 }),

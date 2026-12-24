@@ -25,7 +25,7 @@ export const KOPIA_LOG_LIMIT_ARGS: readonly string[] = [
 ];
 
 /**
- * Cache size flags for a total budget in MiB: half each for content and metadata
+ * Cache size flags for a total budget in MB: half each for content and metadata
  * as the hard limit, a quarter each as the soft limit kopia sweeps to.
  */
 export function buildCacheLimitFlags(totalMb: number): string[] {

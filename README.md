@@ -57,7 +57,7 @@ The signalk-backup plugin sets all of these for you. Listed here for reference /
 | `LOG_LEVEL`                | `info`                  | Pino log level: trace/debug/info/warn/error/fatal                                                                                                                    |
 | `NODE_ENV`                 | `production`            | Set to `development` for pretty-printed pino logs                                                                                                                    |
 | `MAX_UPLOAD_SIZE`          | `1073741824` (1 GB)     | Cap on ZIP imports                                                                                                                                                   |
-| `KOPIA_CACHE_MB`           | `500`                   | Disk space for kopia's cache in MiB; `0` keeps kopia's own defaults (about 10 GB)                                                                                    |
+| `KOPIA_CACHE_MB`           | `500`                   | Disk space for kopia's cache in MB; `0` keeps kopia's own defaults (about 10 GB)                                                                                     |
 | `CLOUD_SYNC_STALL_MINUTES` | `60`                    | Stop a cloud sync after this many minutes without progress; `0` never stops it                                                                                       |
 | `HOME`                     | `/data`                 | Home directory for kopia and rclone (`~/.cache`, `~/.config`). Defaults to `DATA_DIR` so child processes find a writable home regardless of the runtime uid.         |
 
