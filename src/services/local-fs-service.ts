@@ -2,7 +2,7 @@
 // — no rclone, kopia writes to the path directly.
 
 import { access, readdir, realpath, stat, statfs } from 'fs/promises';
-import { constants as fsConstants } from 'fs';
+import { constants as fsConstants, type Dirent } from 'fs';
 import { relative, resolve } from 'path';
 
 import { logger as rootLogger } from './logger.js';
@@ -111,9 +111,11 @@ class LocalFsService {
     const candidates: LocalCandidate[] = [];
 
     for (const baseline of LOCAL_BASELINE_MOUNTS) {
-      let entries: import('fs').Dirent[];
+      let entries: Dirent[];
+      let baselineDev: number;
       try {
         entries = await readdir(baseline.container, { withFileTypes: true });
+        baselineDev = (await stat(baseline.container)).dev;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'ENOENT') {
@@ -132,37 +134,72 @@ class LocalFsService {
         const containerPath = `${baseline.container}/${entry.name}`;
         const hostPath = `${baseline.host}/${entry.name}`;
         // For symlinks, prove the target is reachable + a directory.
+        let dev: number;
         try {
           const st = await stat(containerPath);
           if (!st.isDirectory()) continue;
+          dev = st.dev;
         } catch {
           continue;
         }
 
-        let freeBytes: number | null = null;
-        let totalBytes: number | null = null;
-        try {
-          const fs = await statfs(containerPath);
-          freeBytes = Number(fs.bavail) * Number(fs.bsize);
-          totalBytes = Number(fs.blocks) * Number(fs.bsize);
-        } catch {
-          // statfs is non-critical; surface the candidate without sizes.
+        // Desktop systems mount a USB drive at /media/<user>/<drive>: offer the drives, not the plain directory around them.
+        const drives = dev === baselineDev ? await this.mountsBelow(containerPath, dev) : [];
+        if (drives.length === 0) {
+          candidates.push(await this.toCandidate(containerPath, hostPath));
         }
-
-        // Surface non-writable candidates so the UI can disable them instead of failing at submit.
-        let writable = false;
-        try {
-          await access(containerPath, fsConstants.W_OK);
-          writable = true;
-        } catch {
-          // best-effort probe; default `writable=false` is fine
+        for (const drive of drives) {
+          candidates.push(
+            await this.toCandidate(`${containerPath}/${drive}`, `${hostPath}/${drive}`)
+          );
         }
-
-        candidates.push({ containerPath, hostPath, freeBytes, totalBytes, writable });
       }
     }
 
     return candidates;
+  }
+
+  /** Names of the directories in `dir` that are the root of another file system. */
+  private async mountsBelow(dir: string, dev: number): Promise<string[]> {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const mounts: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        if ((await stat(`${dir}/${entry.name}`)).dev !== dev) mounts.push(entry.name);
+      } catch {
+        // A drive that was pulled out answers with an I/O error: nothing to offer.
+      }
+    }
+    return mounts;
+  }
+
+  private async toCandidate(containerPath: string, hostPath: string): Promise<LocalCandidate> {
+    let freeBytes: number | null = null;
+    let totalBytes: number | null = null;
+    try {
+      const fs = await statfs(containerPath);
+      freeBytes = Number(fs.bavail) * Number(fs.bsize);
+      totalBytes = Number(fs.blocks) * Number(fs.bsize);
+    } catch {
+      // statfs is non-critical; surface the candidate without sizes.
+    }
+
+    // Surface non-writable candidates so the UI can disable them instead of failing at submit.
+    let writable = false;
+    try {
+      await access(containerPath, fsConstants.W_OK);
+      writable = true;
+    } catch {
+      // best-effort probe; default `writable=false` is fine
+    }
+
+    return { containerPath, hostPath, freeBytes, totalBytes, writable };
   }
 
   // Returns null on success or an error string on failure. Containment
