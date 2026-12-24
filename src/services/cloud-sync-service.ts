@@ -30,7 +30,7 @@ import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-serv
 import { localFsService } from './local-fs-service.js';
 import type { UplinkState } from '../schemas/cloud.js';
 import { smbAuthService, RCLONE_SMB_REMOTE_NAME } from './smb-auth-service.js';
-import { KopiaClient } from './kopia-client.js';
+import { KopiaClient, KOPIA_LOG_LIMIT_ARGS } from './kopia-client.js';
 import { isAnyRestoreActive } from './restore-lock.js';
 import type {
   BackupMetadata,
@@ -984,10 +984,14 @@ class CloudSyncService {
 
     // Disconnect any previous cloud restore connection
     try {
-      await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-        env,
-        timeout: 30000,
-      });
+      await execFile(
+        config.kopiaBinaryPath,
+        ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+        {
+          env,
+          timeout: 30000,
+        }
+      );
     } catch {
       // May not be connected, ignore
     }
@@ -1016,7 +1020,7 @@ class CloudSyncService {
             bindings.syncTarget.installPath(folder),
           ];
 
-    await execFile(config.kopiaBinaryPath, args, {
+    await execFile(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], {
       env,
       timeout: CLOUD_CONNECT_TIMEOUT_MS,
     });
@@ -1040,10 +1044,14 @@ class CloudSyncService {
         KOPIA_PASSWORD: 'unused', // disconnect doesn't need the password
       };
 
-      await execFile(config.kopiaBinaryPath, ['repository', 'disconnect'], {
-        env,
-        timeout: 30000,
-      });
+      await execFile(
+        config.kopiaBinaryPath,
+        ['repository', 'disconnect', ...KOPIA_LOG_LIMIT_ARGS],
+        {
+          env,
+          timeout: 30000,
+        }
+      );
 
       logger.info('Disconnected from cloud repository');
     } catch (error) {
@@ -1088,7 +1096,7 @@ class CloudSyncService {
       // What stops a sync is the user's Cancel button, process exit, or the stall
       // watchdog when kopia reports no progress for cloudSyncStallMinutes.
       return new Promise<void>((resolve, reject) => {
-        const child = spawn(config.kopiaBinaryPath, args, { env });
+        const child = spawn(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], { env });
         this.activeSyncProcess = child;
 
         const stallMinutes = config.cloudSyncStallMinutes;

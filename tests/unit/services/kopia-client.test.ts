@@ -50,7 +50,14 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 
 // We need to import the module after mocking
-const { kopiaClient, parseKopiaLsOutput, KopiaEntryNotFoundError, redactValueFlags } = await import(
+const {
+  kopiaClient,
+  parseKopiaLsOutput,
+  KopiaEntryNotFoundError,
+  redactValueFlags,
+  buildCacheLimitArgs,
+  KOPIA_LOG_LIMIT_ARGS,
+} = await import(
   '../../../src/services/kopia-client.js'
 );
 
@@ -123,7 +130,13 @@ describe('KopiaClient', () => {
 
       await expect(kopiaClient.adoptMaintenanceOwner()).resolves.toBe(true);
       expect(setClientCalls(calls)).toEqual([
-        ['repository', 'set-client', '--username=root', '--hostname=nav-host'],
+        [
+          'repository',
+          'set-client',
+          '--username=root',
+          '--hostname=nav-host',
+          ...KOPIA_LOG_LIMIT_ARGS,
+        ],
       ]);
     });
 
@@ -165,6 +178,39 @@ describe('KopiaClient', () => {
         'repository status',
         'repository set-client',
       ]);
+    });
+  });
+
+  describe('cache and log limits', () => {
+    it('splits the budget evenly, soft limit at half the hard one', () => {
+      expect(buildCacheLimitArgs(500)).toEqual([
+        'cache',
+        'set',
+        '--content-cache-size-mb=125',
+        '--content-cache-size-limit-mb=250',
+        '--metadata-cache-size-mb=125',
+        '--metadata-cache-size-limit-mb=250',
+      ]);
+    });
+
+    it('never asks kopia for a zero-sized cache', () => {
+      expect(buildCacheLimitArgs(1)).toContain('--content-cache-size-limit-mb=1');
+      expect(buildCacheLimitArgs(1)).toContain('--content-cache-size-mb=1');
+    });
+
+    it('caps the log directories on every command', async () => {
+      const calls: string[][] = [];
+      mockedExecFile.mockImplementation((_cmd, args, _opts, cb) => {
+        calls.push([...((args as readonly string[] | undefined) ?? [])]);
+        if (typeof cb === 'function') cb(null, '', '');
+        return {} as ReturnType<typeof execFile>;
+      });
+
+      await kopiaClient.setCacheLimits(500);
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.slice(0, 2)).toEqual(['cache', 'set']);
+      for (const flag of KOPIA_LOG_LIMIT_ARGS) expect(calls[0]).toContain(flag);
     });
   });
 
@@ -479,6 +525,7 @@ describe('KopiaClient', () => {
         '/tmp/target',
         '--overwrite-files',
         '--overwrite-directories',
+        ...KOPIA_LOG_LIMIT_ARGS,
       ]);
     });
 
@@ -493,7 +540,7 @@ describe('KopiaClient', () => {
 
       await kopiaClient.restoreSubtree('snap', '', '/tmp/target', { overwrite: false });
       const lastArgs = (mockedExecFile as unknown as { lastArgs?: readonly string[] }).lastArgs;
-      expect(lastArgs).toEqual(['snapshot', 'restore', 'snap', '/tmp/target']);
+      expect(lastArgs).toEqual(['snapshot', 'restore', 'snap', '/tmp/target', ...KOPIA_LOG_LIMIT_ARGS]);
     });
 
     it('rejects subPath with .. segments', async () => {
@@ -535,7 +582,7 @@ describe('KopiaClient', () => {
         chunks.push(chunk as Buffer);
       }
       expect(Buffer.concat(chunks).toString()).toBe('hello');
-      expect(receivedArgs).toEqual(['show', 'cbe62cfc267bc8586c23047384d92a52']);
+      expect(receivedArgs).toEqual(['show', 'cbe62cfc267bc8586c23047384d92a52', ...KOPIA_LOG_LIMIT_ARGS]);
     });
 
     it('destroys the returned stream with an error on non-zero exit', async () => {

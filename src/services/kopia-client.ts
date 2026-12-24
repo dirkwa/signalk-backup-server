@@ -15,6 +15,32 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 /** Short timeout for quick commands like list/status (30 seconds) */
 const SHORT_TIMEOUT_MS = 30 * 1000;
 
+/**
+ * Caps on kopia's log directories under ~/.cache/kopia. Its defaults keep up to
+ * 1000 CLI logs and about 1 GB of content logs, a lot on a 32 GB SD card.
+ */
+export const KOPIA_LOG_LIMIT_ARGS: readonly string[] = [
+  '--log-dir-max-total-size-mb=50',
+  '--content-log-dir-max-total-size-mb=100',
+];
+
+/**
+ * `kopia cache set` arguments for a total budget in MiB: half each for content
+ * and metadata as the hard limit, a quarter each as the soft limit kopia sweeps to.
+ */
+export function buildCacheLimitArgs(totalMb: number): string[] {
+  const hard = Math.max(1, Math.floor(totalMb / 2));
+  const soft = Math.max(1, Math.floor(hard / 2));
+  return [
+    'cache',
+    'set',
+    `--content-cache-size-mb=${String(soft)}`,
+    `--content-cache-size-limit-mb=${String(hard)}`,
+    `--metadata-cache-size-mb=${String(soft)}`,
+    `--metadata-cache-size-limit-mb=${String(hard)}`,
+  ];
+}
+
 export interface KopiaSnapshotSource {
   host: string;
   userName: string;
@@ -194,6 +220,13 @@ export class KopiaClient {
     }
   }
 
+  // The repository is a local filesystem one, so the cache mostly holds a second
+  // copy of blobs on the same disk; kopia's defaults let it grow to about 10 GB.
+  async setCacheLimits(totalMb: number): Promise<void> {
+    await this.run(buildCacheLimitArgs(totalMb), { timeout: SHORT_TIMEOUT_MS, json: false });
+    logger.info({ totalMb }, 'Kopia cache limits set');
+  }
+
   async isRepositoryConnected(): Promise<boolean> {
     try {
       await this.run(['repository', 'status'], {
@@ -341,7 +374,10 @@ export class KopiaClient {
     logger.debug({ cmd: this.binaryPath, args }, 'Running kopia restore with progress');
 
     return new Promise<void>((resolve, reject) => {
-      const child = spawn(this.binaryPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(this.binaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
 
       let stderrBuffer = '';
       let timedOut = false;
@@ -539,7 +575,7 @@ export class KopiaClient {
 
     logger.debug({ objectId }, 'Streaming kopia show by objectId');
 
-    const child = spawn(this.binaryPath, ['show', objectId], {
+    const child = spawn(this.binaryPath, ['show', objectId, ...KOPIA_LOG_LIMIT_ARGS], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -616,7 +652,7 @@ export class KopiaClient {
       timeout = DEFAULT_TIMEOUT_MS;
     }
 
-    const fullArgs = [...args];
+    const fullArgs = [...args, ...KOPIA_LOG_LIMIT_ARGS];
     if (json) {
       fullArgs.push('--json');
     }
