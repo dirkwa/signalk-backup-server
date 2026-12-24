@@ -27,9 +27,9 @@
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "swagger-ui-express": "^5.0.1",
-    "tar": "^8.1.9",
+    "tar": "^8.1.12",
     "unzip-stream": "^0.4.0",
-    "ws": "^8.23.3",
+    "ws": "^8.23.4",
     "xstate": "^5.33.5"
   },
   "devDependencies": {
@@ -50,7 +50,7 @@
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^5.0.1"
   },
   "overrides": {
