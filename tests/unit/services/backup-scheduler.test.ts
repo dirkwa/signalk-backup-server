@@ -246,6 +246,23 @@ describe('triggerDaily / triggerWeekly / triggerStartup', () => {
     expect(event.tier).toBe('startup');
     expect(event.localBytes).toBe(999);
   });
+
+  it.each([
+    ['names the hours when there is an earlier backup', 48, '48h since last backup'],
+    ['does not count from 1970 when there is none', null, 'first backup'],
+  ])('triggerStartup description %s', async (_name, hoursAgo, expected) => {
+    mockGetLastBackupTime.mockResolvedValue(
+      hoursAgo === null ? 0 : Date.now() - hoursAgo * 60 * 60 * 1000
+    );
+    mockCreateBackup.mockResolvedValue({ success: true, backup: { id: 'snap-startup', size: 1 } });
+
+    await backupScheduler.triggerStartup();
+
+    expect(mockCreateBackup).toHaveBeenCalledWith({
+      type: 'startup',
+      description: `Automatic startup backup (${expected})`,
+    });
+  });
 });
 
 describe('nextScheduledTimestamps', () => {

@@ -193,7 +193,10 @@ class BackupScheduler {
 
     const result = await backupService.createBackup({
       type: 'startup',
-      description: `Automatic startup backup (${hoursSinceLastBackup.toFixed(0)}h since last backup)`,
+      description:
+        lastBackup > 0
+          ? `Automatic startup backup (${hoursSinceLastBackup.toFixed(0)}h since last backup)`
+          : 'Automatic startup backup (first backup)',
     });
 
     await this.recordRunOutcome('startup', startedAt, result);
