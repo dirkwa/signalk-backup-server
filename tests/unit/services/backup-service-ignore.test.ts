@@ -75,6 +75,15 @@ describe('createBackup .kopiaignore', () => {
     expect(lines).not.toContain('plugin-config-data/signalk-charts-provider-simple/');
   });
 
+  it('leaves out installed packages, charts and the App Store cache when the user set no list', async () => {
+    vi.mocked(settingsService.get).mockResolvedValueOnce({} as never);
+
+    await backupService.createBackup();
+
+    const lines = String(vi.mocked(writeFile).mock.calls[0][1]).split('\n');
+    expect(lines).toEqual(expect.arrayContaining(['node_modules/', 'charts*/', 'appstore-cache/']));
+  });
+
   it('writes user lines after the cache defaults, so a ! line can re-include a cache', async () => {
     vi.mocked(settingsService.get).mockResolvedValueOnce({
       backupExclusions: ['!plugin-config-data/tides/harmonics-cache/'],
