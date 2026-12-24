@@ -1003,7 +1003,7 @@ api.post(
     responses: {
       202: { description: 'Restore started' },
       400: { description: 'Missing snapshotId or invalid mode' },
-      409: { description: 'Restore already in progress' },
+      409: { description: 'Restore already in progress, or no copy is open' },
       500: { description: 'Failed to start restore' },
     },
   },
@@ -1053,11 +1053,25 @@ api.post(
         return;
       }
 
+      const copy = cloudSyncService.getOpenCopy();
+      if (!copy) {
+        const response: ApiResponse<never> = {
+          success: false,
+          error: {
+            code: 'COPY_NOT_OPEN',
+            message: 'The copy is not open. Open it again with /api/cloud/restore/prepare.',
+          },
+          timestamp: new Date().toISOString(),
+        };
+        res.status(409).json(response);
+        return;
+      }
+
       const restoreMode = (mode as 'restore' | 'clone') || 'restore';
 
       // Start restore asynchronously
       restoreService
-        .restore(snapshotId)
+        .restore(snapshotId, undefined, copy)
         .then(async (result) => {
           if (result.success && restoreMode === 'clone') {
             try {
@@ -1070,12 +1084,12 @@ api.post(
           if (!result.success) {
             logger.error({ snapshotId, error: result.error }, 'Cloud restore failed');
           }
-          // Reconnect to local repo now that restore is done
+          // Close the copy now that the restore is done
           await cloudSyncService.resetCloudRestore();
         })
         .catch((err) => {
           logger.error({ err }, 'Unexpected error in cloud restore');
-          // Still try to reconnect to local repo on error
+          // Still close the copy on error
           cloudSyncService.resetCloudRestore().catch(() => {});
         });
 
@@ -1150,9 +1164,23 @@ api.post(
     description: 'Resets the cloud restore state machine after completion or failure.',
     responses: {
       200: { description: 'State reset' },
+      409: { description: 'A restore is reading from the copy' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (restoreService.isRestoring()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'RESTORE_IN_PROGRESS',
+          message: 'A restore operation is in progress',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     await cloudSyncService.resetCloudRestore();
 
     const response: ApiResponse<{ message: string }> = {
