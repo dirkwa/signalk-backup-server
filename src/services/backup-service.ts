@@ -61,8 +61,10 @@ const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/'];
 const ALWAYS_EXCLUDED = [
   '.kopiaignore',
   'plugin-config-data/signalk-backup/kopia-repo/',
-  'plugin-config-data/signalk-backup/kopia-config',
-  'plugin-config-data/signalk-backup/kopia-config.*',
+  // Also matches the config and password file of a copy that is open for restoring.
+  'plugin-config-data/signalk-backup/kopia-config*',
+  'plugin-config-data/signalk-backup/rclone.conf*',
+  'plugin-config-data/signalk-backup/restore-pending',
   'plugin-config-data/signalk-backup/settings.json',
   'plugin-config-data/signalk-backup/install-id',
   'plugin-config-data/signalk-backup/.tmp/',
