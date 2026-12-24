@@ -66,6 +66,13 @@ describe('createBackup .kopiaignore order', () => {
     );
   });
 
+  it.each(['rclone.conf*', 'kopia-config*', 'settings.json'])(
+    'keeps the credentials in %s out of backups',
+    (file) => {
+      expect(lines).toContain(`plugin-config-data/signalk-backup/${file}`);
+    }
+  );
+
   it('lets a user rule re-include a database directory', () => {
     expect(lines.indexOf('!plugin-config-data/signalk-questdb/')).toBeGreaterThan(
       lines.indexOf('plugin-config-data/signalk-questdb/')

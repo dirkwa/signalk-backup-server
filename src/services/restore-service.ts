@@ -2,11 +2,12 @@ import { createActor, type ActorRefFrom } from 'xstate';
 import { existsSync } from 'fs';
 
 import { join } from 'path';
-import { writeFile, readFile } from 'fs/promises';
+import { chmod, readFile, rename, writeFile } from 'fs/promises';
 
 import { restoreMachine } from './backup-machine.js';
 import { backupService } from './backup-service.js';
 import { kopiaClient } from './kopia-client.js';
+import type { OpenCopy } from './cloud-sync-service.js';
 import { isAnyRestoreActive, registerRestoreActiveProbe } from './restore-lock.js';
 import { config } from '../config/index.js';
 import { logger as rootLogger } from './logger.js';
@@ -36,12 +37,16 @@ export interface RestoreResult {
 class RestoreService {
   private actor: ActorRefFrom<typeof restoreMachine> | null = null;
   private currentBackup: BackupMetadata | null = null;
+  private source: Pick<typeof kopiaClient, 'restoreSnapshotWithProgress'> = kopiaClient;
   private safetyBackupId: string | null = null;
   private startTime: number = 0;
+  private starting = false;
 
+  /** Restores from the local repository, or from `copy`; the safety backup is always a local one. */
   async restore(
     backupId: string,
-    onProgress?: (progress: RestoreProgress) => void
+    onProgress?: (progress: RestoreProgress) => void,
+    copy?: OpenCopy
   ): Promise<RestoreResult> {
     // Consult the shared lock so a partial restore in progress blocks a
     // full restore (and vice versa). isRestoring() below is the
@@ -61,7 +66,16 @@ class RestoreService {
 
     this.startTime = Date.now();
 
-    const backup = await backupService.getBackup(backupId);
+    // Reserved before the first await, or a second restore could replace this one's backup and source.
+    this.starting = true;
+    let backup: BackupMetadata | null | undefined;
+    try {
+      backup = copy
+        ? copy.backups.find((b) => b.id === backupId)
+        : await backupService.getBackup(backupId);
+    } finally {
+      this.starting = false;
+    }
     if (!backup) {
       return {
         success: false,
@@ -71,6 +85,7 @@ class RestoreService {
     }
 
     this.currentBackup = backup;
+    this.source = copy?.client ?? kopiaClient;
 
     this.actor = createActor(restoreMachine);
 
@@ -93,7 +108,7 @@ class RestoreService {
 
     try {
       await this.executePrepare();
-      await this.executeExtract();
+      await this.keepingRcloneConfig(() => this.executeExtract());
       await this.executeNpmInstall();
       await this.executeRestart();
       await this.executeVerify();
@@ -165,7 +180,8 @@ class RestoreService {
   isRestoring(): boolean {
     const state = this.getState();
     return (
-      state !== 'idle' && state !== 'completed' && state !== 'failed' && state !== 'rolled_back'
+      this.starting ||
+      (state !== 'idle' && state !== 'completed' && state !== 'failed' && state !== 'rolled_back')
     );
   }
 
@@ -220,7 +236,7 @@ class RestoreService {
       statusMessage: 'Downloading and restoring backup files...',
     });
 
-    await kopiaClient.restoreSnapshotWithProgress(
+    await this.source.restoreSnapshotWithProgress(
       this.currentBackup.id,
       signalkPath,
       (progress) => {
@@ -242,6 +258,21 @@ class RestoreService {
 
     this.actor?.send({ type: 'EXTRACT_COMPLETE' });
     logger.info('Backup snapshot restored successfully');
+  }
+
+  // Backups made before rclone.conf was excluded hold the credentials of that time; restoring them would disconnect the destination.
+  private async keepingRcloneConfig(restore: () => Promise<void>): Promise<void> {
+    const path = config.rcloneConfigPath;
+    if (!existsSync(path)) return restore();
+    // Kept on disk before the restore starts: renaming it back works even when the restore filled the disk.
+    const kept = `${path}.kept`;
+    await writeFile(kept, await readFile(path), { mode: 0o600 });
+    await chmod(kept, 0o600);
+    try {
+      await restore();
+    } finally {
+      await rename(kept, path);
+    }
   }
 
   private async executeNpmInstall(): Promise<void> {

@@ -8,13 +8,14 @@
  * - Listing cloud installations (for restore)
  */
 
-import { type Request, type Response } from 'express';
+import { type NextFunction, type Request, type Response } from 'express';
 
 import { gdriveAuthService } from '../services/gdrive-auth-service.js';
 import { cloudSyncService } from '../services/cloud-sync-service.js';
 import { installIdentityService } from '../services/install-identity-service.js';
 import { localFsService } from '../services/local-fs-service.js';
 import { smbAuthService } from '../services/smb-auth-service.js';
+import { isAnyRestoreActive } from '../services/restore-lock.js';
 import { restoreService, type RestoreProgress } from '../services/restore-service.js';
 import { settingsService } from '../services/settings-service.js';
 import { logger } from '../services/logger.js';
@@ -28,6 +29,26 @@ import {
 import type { ApiResponse } from '../types/api.js';
 
 const api = createApiRouter('Cloud');
+
+// A full restore puts rclone.conf back as it was when the restore began, which would undo these.
+api.router.post(
+  ['/gdrive/connect', '/gdrive/disconnect', '/smb/connect', '/smb/disconnect'],
+  (_req: Request, res: Response, next: NextFunction) => {
+    if (!isAnyRestoreActive()) {
+      next();
+      return;
+    }
+    const response: ApiResponse<never> = {
+      success: false,
+      error: {
+        code: 'RESTORE_IN_PROGRESS',
+        message: 'A restore is in progress. Change the destination when it has finished.',
+      },
+      timestamp: new Date().toISOString(),
+    };
+    res.status(409).json(response);
+  }
+);
 
 // =============================================================================
 // Google Drive Authorization
@@ -698,11 +719,24 @@ api.post(
     description: 'Manually triggers a sync of the local Kopia repository to Google Drive.',
     responses: {
       200: { description: 'Sync started' },
-      409: { description: 'Sync already in progress' },
+      409: { description: 'Sync already in progress, or a copy is open for a restore' },
       500: { description: 'Sync failed' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (cloudSyncService.isCopyInUse()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'COPY_OPEN',
+          message: 'A copy at the destination is open for a restore. Sync again afterwards.',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     try {
       // Start sync in background, respond immediately
       cloudSyncService.syncToCloud().catch((error) => {
@@ -1003,7 +1037,7 @@ api.post(
     responses: {
       202: { description: 'Restore started' },
       400: { description: 'Missing snapshotId or invalid mode' },
-      409: { description: 'Restore already in progress' },
+      409: { description: 'Restore already in progress, or no copy is open' },
       500: { description: 'Failed to start restore' },
     },
   },
@@ -1053,11 +1087,25 @@ api.post(
         return;
       }
 
+      const copy = cloudSyncService.getOpenCopy();
+      if (!copy) {
+        const response: ApiResponse<never> = {
+          success: false,
+          error: {
+            code: 'COPY_NOT_OPEN',
+            message: 'The copy is not open. Open it again with /api/cloud/restore/prepare.',
+          },
+          timestamp: new Date().toISOString(),
+        };
+        res.status(409).json(response);
+        return;
+      }
+
       const restoreMode = (mode as 'restore' | 'clone') || 'restore';
 
       // Start restore asynchronously
       restoreService
-        .restore(snapshotId)
+        .restore(snapshotId, undefined, copy)
         .then(async (result) => {
           if (result.success && restoreMode === 'clone') {
             try {
@@ -1070,13 +1118,13 @@ api.post(
           if (!result.success) {
             logger.error({ snapshotId, error: result.error }, 'Cloud restore failed');
           }
-          // Reconnect to local repo now that restore is done
-          await cloudSyncService.resetCloudRestore();
+          // Close the copy now that the restore is done
+          await cloudSyncService.closeCopy(copy);
         })
         .catch((err) => {
           logger.error({ err }, 'Unexpected error in cloud restore');
-          // Still try to reconnect to local repo on error
-          cloudSyncService.resetCloudRestore().catch(() => {});
+          // Still close the copy on error
+          cloudSyncService.closeCopy(copy).catch(() => {});
         });
 
       const response: ApiResponse<{
@@ -1125,12 +1173,14 @@ api.get(
     const response: ApiResponse<{
       cloudPhase: string;
       cloudError: string | null;
+      copyOpen: boolean;
       restore: RestoreProgress | null;
     }> = {
       success: true,
       data: {
         cloudPhase: cloudProgress.phase,
         cloudError: cloudProgress.error,
+        copyOpen: cloudSyncService.getOpenCopy() !== null,
         restore: restoreProgress,
       },
       timestamp: new Date().toISOString(),
@@ -1150,9 +1200,23 @@ api.post(
     description: 'Resets the cloud restore state machine after completion or failure.',
     responses: {
       200: { description: 'State reset' },
+      409: { description: 'The copy is being opened, or a restore is reading from it' },
     },
   },
   async (_req: Request, res: Response) => {
+    if (restoreService.isRestoring() || cloudSyncService.isOpeningCopy()) {
+      const response: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: 'COPY_IN_USE',
+          message: 'The copy is being opened, or a restore is reading from it',
+        },
+        timestamp: new Date().toISOString(),
+      };
+      res.status(409).json(response);
+      return;
+    }
+
     await cloudSyncService.resetCloudRestore();
 
     const response: ApiResponse<{ message: string }> = {

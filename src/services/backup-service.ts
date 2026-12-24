@@ -7,7 +7,7 @@ import { Extract } from 'unzip-stream';
 import { config } from '../config/index.js';
 import { logger } from './logger.js';
 import { versionService } from './version-service.js';
-import { kopiaClient, type KopiaSnapshot } from './kopia-client.js';
+import { kopiaClient, type KopiaClient, type KopiaSnapshot } from './kopia-client.js';
 import { settingsService } from './settings-service.js';
 import { isIgnoredDir, unreadableIgnoreLines } from './ignore-match.js';
 // keeper used historyBackupService here; in signalk-backup history is
@@ -43,7 +43,8 @@ const CA_BACKUP_DIR = '.https-ca';
 
 const HISTORY_BACKUP_DIR = '.history-backup';
 
-const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/'];
+// appstore-cache/ is refilled by signalk-server on its own and changes whenever the App Store is opened.
+const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/', 'appstore-cache/'];
 
 /**
  * Patterns that are ALWAYS excluded, regardless of user settings.
@@ -61,8 +62,10 @@ const DEFAULT_BACKUP_EXCLUSIONS = ['node_modules/', 'charts*/'];
 const ALWAYS_EXCLUDED = [
   '.kopiaignore',
   'plugin-config-data/signalk-backup/kopia-repo/',
-  'plugin-config-data/signalk-backup/kopia-config',
-  'plugin-config-data/signalk-backup/kopia-config.*',
+  // Also matches the config and password file of a copy that is open for restoring.
+  'plugin-config-data/signalk-backup/kopia-config*',
+  'plugin-config-data/signalk-backup/rclone.conf*',
+  'plugin-config-data/signalk-backup/restore-pending',
   'plugin-config-data/signalk-backup/settings.json',
   'plugin-config-data/signalk-backup/install-id',
   'plugin-config-data/signalk-backup/.tmp/',
@@ -528,7 +531,12 @@ class BackupService {
       }
     }
 
-    const snapshots = await kopiaClient.listSnapshots();
+    return this.listBackupsIn(kopiaClient);
+  }
+
+  /** The backups in the repository of `client`, newest first. */
+  async listBackupsIn(client: Pick<KopiaClient, 'listSnapshots'>): Promise<BackupMetadata[]> {
+    const snapshots = await client.listSnapshots();
     return snapshots
       .map(snapshotToMetadata)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());

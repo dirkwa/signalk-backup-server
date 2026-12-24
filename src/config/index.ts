@@ -55,14 +55,14 @@ const configSchema = Type.Object({
   /** Set by a plugin that reports the internet link state; automatic syncs then wait for its first report. */
   uplinkReports: Type.Boolean({ default: false }),
 
+  /** Maximum upload file size in bytes (default 1GB). */
+  maxUploadSize: Type.Number({ default: 1024 * 1024 * 1024 }),
+
   /**
    * Disk kopia may use for its cache, in MiB; 0 keeps kopia's own defaults
    * (5 GB content + 5 GB metadata, sized for remote repositories).
    */
   kopiaCacheMb: Type.Integer({ minimum: 0, default: 500 }),
-
-  /** Maximum upload file size in bytes (default 1GB). */
-  maxUploadSize: Type.Number({ default: 1024 * 1024 * 1024 }),
 
   logLevel: LogLevel,
   nodeEnv: NodeEnv,
@@ -85,8 +85,8 @@ export function loadConfig(): Config {
     rcloneConfigPath: process.env['RCLONE_CONFIG_PATH'] ?? join(dataDir, 'rclone.conf'),
     signalkVersion: process.env['SIGNALK_VERSION'] ?? 'unknown',
     uplinkReports: process.env['UPLINK_REPORTS'] === 'true',
-    kopiaCacheMb: parseInt(process.env['KOPIA_CACHE_MB'] ?? '500', 10),
     maxUploadSize: parseInt(process.env['MAX_UPLOAD_SIZE'] ?? String(1024 * 1024 * 1024), 10),
+    kopiaCacheMb: parseInt(process.env['KOPIA_CACHE_MB'] ?? '500', 10),
     logLevel: process.env['LOG_LEVEL'] ?? 'info',
     nodeEnv: process.env['NODE_ENV'] ?? 'development',
   };
