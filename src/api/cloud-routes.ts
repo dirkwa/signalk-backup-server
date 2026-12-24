@@ -8,13 +8,14 @@
  * - Listing cloud installations (for restore)
  */
 
-import { type Request, type Response } from 'express';
+import { type NextFunction, type Request, type Response } from 'express';
 
 import { gdriveAuthService } from '../services/gdrive-auth-service.js';
 import { cloudSyncService } from '../services/cloud-sync-service.js';
 import { installIdentityService } from '../services/install-identity-service.js';
 import { localFsService } from '../services/local-fs-service.js';
 import { smbAuthService } from '../services/smb-auth-service.js';
+import { isAnyRestoreActive } from '../services/restore-lock.js';
 import { restoreService, type RestoreProgress } from '../services/restore-service.js';
 import { settingsService } from '../services/settings-service.js';
 import { logger } from '../services/logger.js';
@@ -28,6 +29,26 @@ import {
 import type { ApiResponse } from '../types/api.js';
 
 const api = createApiRouter('Cloud');
+
+// A full restore puts rclone.conf back as it was when the restore began, which would undo these.
+api.router.post(
+  ['/gdrive/connect', '/gdrive/disconnect', '/smb/connect', '/smb/disconnect'],
+  (_req: Request, res: Response, next: NextFunction) => {
+    if (!isAnyRestoreActive()) {
+      next();
+      return;
+    }
+    const response: ApiResponse<never> = {
+      success: false,
+      error: {
+        code: 'RESTORE_IN_PROGRESS',
+        message: 'A restore is in progress. Change the destination when it has finished.',
+      },
+      timestamp: new Date().toISOString(),
+    };
+    res.status(409).json(response);
+  }
+);
 
 // =============================================================================
 // Google Drive Authorization
