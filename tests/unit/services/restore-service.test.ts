@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -48,6 +48,7 @@ describe('restore keeps the current destination credentials', () => {
   const oldBackupWritesItsOwn = async (): Promise<void> => {
     await writeFile(mockConfig.rcloneConfigPath, '[old]');
     await chmod(mockConfig.rcloneConfigPath, 0o644);
+    await utimes(mockConfig.rcloneConfigPath, new Date('2026-01-01'), new Date('2026-01-01'));
   };
 
   it('puts rclone.conf back when the backup holds an older one', async () => {
@@ -58,6 +59,7 @@ describe('restore keeps the current destination credentials', () => {
 
     expect(await readFile(mockConfig.rcloneConfigPath, 'utf-8')).toBe('[current]');
     expect((await stat(mockConfig.rcloneConfigPath)).mode & 0o777).toBe(0o600);
+    expect(await readdir(dir)).not.toContain('rclone.conf.tmp');
   });
 
   it('puts it back when the restore fails halfway', async () => {
@@ -74,6 +76,18 @@ describe('restore keeps the current destination credentials', () => {
 
     expect(await readFile(mockConfig.rcloneConfigPath, 'utf-8')).toBe('[current]');
     expect(restoreSnapshot).toHaveBeenCalledWith('safety', dir);
+  });
+
+  it('keeps a destination that was connected during the restore', async () => {
+    await writeFile(mockConfig.rcloneConfigPath, '[current]');
+    restoreSnapshotWithProgress.mockImplementation(async () => {
+      await oldBackupWritesItsOwn();
+      await writeFile(mockConfig.rcloneConfigPath, '[new]');
+    });
+
+    await restoreService.restore('b1');
+
+    expect(await readFile(mockConfig.rcloneConfigPath, 'utf-8')).toBe('[new]');
   });
 
   it('leaves the one from the backup when nothing is connected', async () => {

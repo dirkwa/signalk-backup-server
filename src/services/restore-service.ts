@@ -2,7 +2,7 @@ import { createActor, type ActorRefFrom } from 'xstate';
 import { existsSync } from 'fs';
 
 import { join } from 'path';
-import { chmod, writeFile, readFile } from 'fs/promises';
+import { chmod, readFile, rename, stat, writeFile } from 'fs/promises';
 
 import { restoreMachine } from './backup-machine.js';
 import { backupService } from './backup-service.js';
@@ -31,6 +31,11 @@ export interface RestoreResult {
   backupId: string;
   error?: string;
   duration?: number;
+}
+
+// kopia gives a restored file the time it had in the backup, so a newer one was saved by the user in the meantime.
+async function savedSince(path: string, time: number): Promise<boolean> {
+  return (await stat(path)).mtimeMs >= time;
 }
 
 class RestoreService {
@@ -246,16 +251,21 @@ class RestoreService {
 
   // Backups made before rclone.conf was excluded hold the credentials of that time; restoring them would disconnect the destination.
   private async keepingRcloneConfig(restore: () => Promise<void>): Promise<void> {
-    const current = existsSync(config.rcloneConfigPath)
-      ? await readFile(config.rcloneConfigPath)
-      : null;
+    const path = config.rcloneConfigPath;
+    const current = existsSync(path) ? await readFile(path) : null;
+    const startedAt = Date.now();
     try {
       await restore();
     } finally {
-      if (current) {
-        await writeFile(config.rcloneConfigPath, current, { mode: 0o600 });
-        // `mode` only applies on create, and the restore may have left a readable file.
-        await chmod(config.rcloneConfigPath, 0o600);
+      if (
+        current &&
+        !current.equals(await readFile(path)) &&
+        !(await savedSince(path, startedAt))
+      ) {
+        const next = `${path}.tmp`;
+        await writeFile(next, current, { mode: 0o600 });
+        await chmod(next, 0o600);
+        await rename(next, path);
       }
     }
   }
