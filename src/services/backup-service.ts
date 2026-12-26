@@ -9,6 +9,7 @@ import { logger } from './logger.js';
 import { versionService } from './version-service.js';
 import { kopiaClient, type KopiaClient, type KopiaSnapshot } from './kopia-client.js';
 import { settingsService } from './settings-service.js';
+import { runMaintenance } from './maintenance-gate.js';
 import { isIgnoredDir, unreadableIgnoreLines } from './ignore-match.js';
 // keeper used historyBackupService here; in signalk-backup history is
 // deferred to v2 (no InfluxDB/Grafana access from inside the plugin).
@@ -581,7 +582,7 @@ class BackupService {
     try {
       await kopiaClient.deleteSnapshot(id);
       // Run maintenance to reclaim space from deleted snapshots
-      await kopiaClient.maintenanceRun();
+      await runMaintenance(() => kopiaClient.maintenanceRun());
       logger.info({ backupId: id }, 'Backup deleted');
       return true;
     } catch (error) {
@@ -655,7 +656,7 @@ class BackupService {
     if (result.deletedCount > 0) {
       // Run maintenance to reclaim space
       try {
-        await kopiaClient.maintenanceRun();
+        await runMaintenance(() => kopiaClient.maintenanceRun());
       } catch (error) {
         logger.warn({ error }, 'Kopia maintenance after retention cleanup failed');
       }

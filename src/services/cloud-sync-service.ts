@@ -32,6 +32,7 @@ import type { UplinkState } from '../schemas/cloud.js';
 import { smbAuthService, RCLONE_SMB_REMOTE_NAME } from './smb-auth-service.js';
 import { KopiaClient, KOPIA_LOG_LIMIT_ARGS } from './kopia-client.js';
 import { isAnyRestoreActive } from './restore-lock.js';
+import { syncEnded, syncStarting } from './maintenance-gate.js';
 import type {
   BackupMetadata,
   CloudRestorePhase,
@@ -651,6 +652,7 @@ class CloudSyncService {
     logger.info({ repoSizeBytes: repoSize, provider }, 'Starting cloud sync');
 
     try {
+      await syncStarting();
       const folderId = await installIdentityService.getFolderId();
 
       if (bindings.syncTarget.kind === 'rclone') {
@@ -675,6 +677,7 @@ class CloudSyncService {
     } finally {
       this.syncing = false;
       this.syncProgress = null;
+      syncEnded();
     }
   }
 
