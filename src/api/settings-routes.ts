@@ -9,6 +9,7 @@
 import { type Request, type Response } from 'express';
 import { settingsService, type BackupServerSettings } from '../services/settings-service.js';
 import { unreadableIgnoreLines } from '../services/ignore-match.js';
+import { cloudTransferProblem } from '../services/cloud-transfer.js';
 import type { ApiResponse } from '../types/index.js';
 import { createApiRouter } from './openapi-registry.js';
 
@@ -19,6 +20,8 @@ const ALLOWED_UPDATE_KEYS: readonly (keyof BackupServerSettings)[] = [
   'backupsEnabled',
   'backupExclusions',
   'includeHistoryInBackups',
+  'cloudSyncBandwidthLimit',
+  'cloudSyncParallel',
 ];
 
 /**
@@ -71,7 +74,10 @@ api.put(
     description: 'Update one or more backup-server settings. Only known setting keys are accepted.',
     responses: {
       200: { description: 'Settings updated successfully' },
-      400: { description: 'Invalid or unknown settings keys, or an exclusion kopia cannot read' },
+      400: {
+        description:
+          'Invalid or unknown settings keys, an exclusion kopia cannot read, or a cloud transfer setting out of range',
+      },
       500: { description: 'Internal server error' },
     },
   },
@@ -106,6 +112,17 @@ api.put(
             code: 'INVALID_EXCLUSIONS',
             message: `kopia cannot read these patterns, and would fail every backup: ${unreadable.join(', ')}`,
           },
+          timestamp: new Date().toISOString(),
+        };
+        res.status(400).json(response);
+        return;
+      }
+
+      const transferProblem = cloudTransferProblem(updates);
+      if (transferProblem) {
+        const response: ApiResponse<null> = {
+          success: false,
+          error: { code: 'INVALID_SETTINGS', message: transferProblem },
           timestamp: new Date().toISOString(),
         };
         res.status(400).json(response);

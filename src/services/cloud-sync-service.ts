@@ -25,6 +25,7 @@ import {
   type CloudSyncSettings,
   type CloudSyncProvider,
 } from './settings-service.js';
+import { cloudTransferArgs, type CloudTransferSettings } from './cloud-transfer.js';
 import { installIdentityService } from './install-identity-service.js';
 import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-service.js';
 import { localFsService } from './local-fs-service.js';
@@ -392,7 +393,8 @@ export class SyncStallWatchdog {
 export function buildRcloneSyncArgs(
   direction: 'sync-to',
   remotePath: string,
-  rcloneFlags: string[]
+  rcloneFlags: string[],
+  transfer: CloudTransferSettings = {}
 ): string[] {
   return [
     'repository',
@@ -408,6 +410,7 @@ export function buildRcloneSyncArgs(
     '--rclone-args=--checkers=16',
     '--delete',
     '--progress',
+    ...cloudTransferArgs(transfer),
     ...rcloneFlags,
   ];
 }
@@ -1093,8 +1096,9 @@ class CloudSyncService {
     passwordOverride: string | undefined,
     target: Extract<SyncTarget, { kind: 'rclone' }>
   ): Promise<void> {
+    const settings = await settingsService.get();
     return this.execKopiaSync(
-      buildRcloneSyncArgs(direction, remotePath, target.rcloneFlags()),
+      buildRcloneSyncArgs(direction, remotePath, target.rcloneFlags(), settings),
       passwordOverride
     );
   }
