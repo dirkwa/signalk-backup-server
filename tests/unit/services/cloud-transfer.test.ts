@@ -188,6 +188,24 @@ describe('rclone 1.76.1 agreement', () => {
   });
 });
 
+describe('any text', () => {
+  it('is answered without throwing, however long or odd its numbers', () => {
+    let seed = 1;
+    const next = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * n);
+    };
+    const alphabet = '0123456789._+-eEpPxXabfiIbBkKmMoOn:,; ';
+    for (let i = 0; i < 5000; i++) {
+      let limit = '';
+      for (let j = next(40) + 1; j > 0; j--) limit += alphabet[next(alphabet.length)];
+      limit = limit.replace(/[eEpP]/, next(2) ? 'e99999999999999999999' : 'p-2000000000');
+      expect(() => cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).not.toThrow();
+      expect(() => cloudTransferArgs({ cloudSyncBandwidthLimit: limit })).not.toThrow();
+    }
+  });
+});
+
 describe('syncStallLimitMs', () => {
   const HOUR = 60 * 60 * 1000;
 

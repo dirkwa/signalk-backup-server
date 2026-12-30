@@ -30,6 +30,7 @@ const WEEKDAYS = new Set([
 // rclone's SizeSuffixMaxValue: larger rates fail to parse.
 const RCLONE_SIZE_MAX = 2n ** 63n - 1n;
 const INT64_MIN = -(2n ** 63n);
+const GO_EXPONENT_CAP = 10_000;
 // The exponent of float64's smallest subnormal.
 const MIN_FLOAT_EXPONENT = -1074;
 const UNIT_EXPONENT: Record<string, number> = { k: 1, m: 2, g: 3, t: 4, p: 5, e: 6 };
@@ -137,13 +138,23 @@ function readGoFloat(s: string): GoFloat | undefined {
   if (s[i]?.toLowerCase() === (hex ? 'p' : 'e')) {
     const match = /^([+-]?)(\d[\d_]*)$/.exec(s.slice(i + 1));
     if (!match) return undefined;
-    exponent = Number(`${match[1] ?? ''}${(match[2] ?? '').replace(/_/g, '')}`);
+    exponent = (match[1] === '-' ? -1 : 1) * goExponent(match[2] ?? '');
     i = s.length;
   } else if (hex) {
     return undefined;
   }
   if (i !== s.length || (s.includes('_') && !goUnderscoreOK(s))) return undefined;
   return { negative, hex, whole: whole || '0', fraction, exponent };
+}
+
+// Go stops adding digits once the exponent reaches 10000, far past any float64, so no exponent
+// grows the arithmetic after it.
+function goExponent(digits: string): number {
+  let exponent = 0;
+  for (const c of digits) {
+    if (c !== '_' && exponent < GO_EXPONENT_CAP) exponent = exponent * 10 + Number(c);
+  }
+  return exponent;
 }
 
 function goUnderscoreOK(number: string): boolean {
