@@ -92,6 +92,16 @@ describe('slowestUploadRate', () => {
     expect(slowestUploadRate('0.5b')).toBeNull();
     expect(slowestUploadRate('08:00,0.5b 20:00,1k')).toBe(1024);
   });
+
+  it('takes the largest rate rclone takes and refuses the next', () => {
+    expect(slowestUploadRate('9223372036854775807b')).toBe(Number(2n ** 63n - 1n));
+    expect(slowestUploadRate('9223372036854775808b')).toBeUndefined();
+    expect(slowestUploadRate('8191Pi')).toBe(8191 * 1024 ** 5);
+    expect(slowestUploadRate('8Ei')).toBeUndefined();
+    expect(slowestUploadRate('7.99Ei')).toBe(Math.trunc(7.99 * 1024 ** 6));
+    expect(slowestUploadRate('8.0Ei')).toBeUndefined();
+    expect(slowestUploadRate('99999999999999999999b')).toBeUndefined();
+  });
 });
 
 describe('syncStallLimitMs', () => {

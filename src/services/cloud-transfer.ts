@@ -27,7 +27,7 @@ const WEEKDAYS = new Set([
   'saturday',
 ]);
 // rclone's SizeSuffixMaxValue: larger rates fail to parse.
-const RCLONE_SIZE_MAX = 2 ** 63 - 1;
+const RCLONE_SIZE_MAX = 2n ** 63n - 1n;
 const UNIT_EXPONENT: Record<string, number> = { k: 1, m: 2, g: 3, t: 4, p: 5, e: 6 };
 
 // kopia's default --max-pack-size: the largest blob a sync copies in one piece.
@@ -42,10 +42,22 @@ function parseRate(rate: string): number | null | undefined {
   if (match[1] === undefined) return null;
   const suffix = match[2]?.toLowerCase() ?? '';
   const exponent = suffix === 'b' ? 0 : suffix === '' ? 1 : (UNIT_EXPONENT[suffix[0] ?? ''] ?? 0);
+  const bytes = rateBytes(match[1], 1024n ** BigInt(exponent));
+  if (bytes === undefined) return undefined;
   // rclone stores the rate as whole bytes, so a rate under one byte is no limit at all.
-  const bytes = Math.trunc(Number(match[1]) * 1024 ** exponent);
-  if (bytes >= RCLONE_SIZE_MAX) return undefined;
-  return bytes > 0 ? bytes : null;
+  return bytes > 0n ? Number(bytes) : null;
+}
+
+// rclone scales a number that fits in int64 exactly and any other in float64, and refuses both past its maximum.
+function rateBytes(amount: string, multiplier: bigint): bigint | undefined {
+  if (!amount.includes('.')) {
+    const whole = BigInt(amount);
+    if (whole <= RCLONE_SIZE_MAX) {
+      return whole * multiplier <= RCLONE_SIZE_MAX ? whole * multiplier : undefined;
+    }
+  }
+  const value = Number(amount) * Number(multiplier);
+  return value >= Number(RCLONE_SIZE_MAX) ? undefined : BigInt(Math.trunc(value));
 }
 
 function parseUploadRate(pair: string): number | null | undefined {
