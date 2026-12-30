@@ -52,6 +52,7 @@ describe('cloudTransferProblem', () => {
     '1M 2M',
     '08:00,1M 2M',
     'Mo-08:00,1M',
+    '9000000000E',
     '1MB',
     '1KIB',
     '1M:2M:3M',
@@ -85,6 +86,12 @@ describe('slowestUploadRate', () => {
     expect(slowestUploadRate('08:00,off 20:00,0')).toBeNull();
     expect(slowestUploadRate('off')).toBeNull();
   });
+
+  it('counts whole bytes as rclone does, so a rate under one byte sets no limit', () => {
+    expect(slowestUploadRate('1.9b')).toBe(1);
+    expect(slowestUploadRate('0.5b')).toBeNull();
+    expect(slowestUploadRate('08:00,0.5b 20:00,1k')).toBe(1024);
+  });
 });
 
 describe('syncStallLimitMs', () => {
@@ -94,6 +101,7 @@ describe('syncStallLimitMs', () => {
     expect(syncStallLimitMs(HOUR, {})).toBe(HOUR);
     expect(syncStallLimitMs(HOUR, { cloudSyncBandwidthLimit: '10M' })).toBe(HOUR);
     expect(syncStallLimitMs(0, { cloudSyncBandwidthLimit: '1k' })).toBe(0);
+    expect(syncStallLimitMs(HOUR, { cloudSyncBandwidthLimit: '0.5b' })).toBe(HOUR);
   });
 
   it('allows the blobs in flight twice the time they need at a slow limit', () => {

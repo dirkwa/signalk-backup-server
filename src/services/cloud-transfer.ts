@@ -26,6 +26,8 @@ const WEEKDAYS = new Set([
   'sat',
   'saturday',
 ]);
+// rclone's SizeSuffixMaxValue: larger rates fail to parse.
+const RCLONE_SIZE_MAX = 2 ** 63 - 1;
 const UNIT_EXPONENT: Record<string, number> = { k: 1, m: 2, g: 3, t: 4, p: 5, e: 6 };
 
 // kopia's default --max-pack-size: the largest blob a sync copies in one piece.
@@ -40,7 +42,9 @@ function parseRate(rate: string): number | null | undefined {
   if (match[1] === undefined) return null;
   const suffix = match[2]?.toLowerCase() ?? '';
   const exponent = suffix === 'b' ? 0 : suffix === '' ? 1 : (UNIT_EXPONENT[suffix[0] ?? ''] ?? 0);
-  const bytes = Number(match[1]) * 1024 ** exponent;
+  // rclone stores the rate as whole bytes, so a rate under one byte is no limit at all.
+  const bytes = Math.trunc(Number(match[1]) * 1024 ** exponent);
+  if (bytes >= RCLONE_SIZE_MAX) return undefined;
   return bytes > 0 ? bytes : null;
 }
 
