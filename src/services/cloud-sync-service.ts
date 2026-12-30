@@ -465,6 +465,8 @@ class CloudSyncService {
   // SIGTERM. Lets the close-handler distinguish "Sync cancelled by user" from
   // any other source of SIGTERM (container shutdown, external `kill`, OOM).
   private syncCancelRequested = false;
+  // Kopia has not started yet while the sync waits for a running maintenance, so a cancel is only recorded.
+  private waitingForMaintenance = false;
   private syncScheduleTimeout: NodeJS.Timeout | null = null;
   private scheduleGeneration = 0;
   private internetAvailable: boolean | null = null;
@@ -652,7 +654,15 @@ class CloudSyncService {
     logger.info({ repoSizeBytes: repoSize, provider }, 'Starting cloud sync');
 
     try {
-      await syncStarting();
+      this.waitingForMaintenance = true;
+      try {
+        await syncStarting();
+      } finally {
+        this.waitingForMaintenance = false;
+      }
+      if (this.syncCancelRequested) {
+        throw new Error('Sync cancelled by user');
+      }
       const folderId = await installIdentityService.getFolderId();
 
       if (bindings.syncTarget.kind === 'rclone') {
@@ -952,6 +962,11 @@ class CloudSyncService {
   }
 
   cancelSync(): boolean {
+    if (this.syncing && this.waitingForMaintenance) {
+      logger.info('Cancelling cloud sync before it starts');
+      this.syncCancelRequested = true;
+      return true;
+    }
     if (!this.syncing || !this.activeSyncProcess) {
       return false;
     }
