@@ -10,6 +10,7 @@ import { type Request, type Response } from 'express';
 import { settingsService, type BackupServerSettings } from '../services/settings-service.js';
 import { unreadableIgnoreLines } from '../services/ignore-match.js';
 import { cloudTransferProblem } from '../services/cloud-transfer.js';
+import { settingsUpdateSchema } from '../schemas/settings.js';
 import type { ApiResponse } from '../types/index.js';
 import { createApiRouter } from './openapi-registry.js';
 
@@ -72,6 +73,11 @@ api.put(
   {
     summary: 'Update settings',
     description: 'Update one or more backup-server settings. Only known setting keys are accepted.',
+    // Documented, not run through the validation middleware: the handler answers every invalid update with INVALID_SETTINGS or INVALID_EXCLUSIONS, which clients already read.
+    requestBody: {
+      required: true,
+      content: { 'application/json': { schema: settingsUpdateSchema } },
+    },
     responses: {
       200: { description: 'Settings updated successfully' },
       400: {

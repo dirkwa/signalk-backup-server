@@ -12,6 +12,7 @@ const settingsState = vi.hoisted(() => ({
     share: 'backups',
     user: 'signalk',
   },
+  transfer: {} as { cloudSyncBandwidthLimit?: string },
 }));
 
 interface FakeChild extends EventEmitter {
@@ -62,7 +63,10 @@ vi.mock('../../../src/services/logger.js', () => {
 
 vi.mock('../../../src/services/settings-service.js', () => ({
   settingsService: {
-    get: vi.fn(async () => ({ cloudSync: { ...settingsState.cloudSync } })),
+    get: vi.fn(async () => ({
+      cloudSync: { ...settingsState.cloudSync },
+      ...settingsState.transfer,
+    })),
     update: vi.fn(async (u: { cloudSync: typeof settingsState.cloudSync }) => {
       settingsState.cloudSync = { ...u.cloudSync };
     }),
@@ -179,6 +183,7 @@ describe('a cloud sync that stops making progress', () => {
     children.list.length = 0;
     children.ignoreSigterm = false;
     settingsState.cloudSync.lastSyncError = null;
+    settingsState.transfer = {};
     config.cloudSyncStallMinutes = 60;
   });
 
@@ -234,6 +239,16 @@ describe('a cloud sync that stops making progress', () => {
       expect.anything(),
       expect.any(Function)
     );
+  });
+
+  it('waits longer at a bandwidth limit too low to copy a blob within the limit', async () => {
+    settingsState.transfer = { cloudSyncBandwidthLimit: '1k' };
+    const { child } = await startSync();
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * MINUTE);
+    expect(child.kill).not.toHaveBeenCalled();
+
+    child.emit('close', 0, null);
   });
 
   it('is killed if it ignores SIGTERM', async () => {

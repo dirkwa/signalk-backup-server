@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 
-import { cloudTransferArgs, cloudTransferProblem } from '../../../src/services/cloud-transfer.js';
+import {
+  cloudTransferArgs,
+  cloudTransferProblem,
+  KOPIA_MAX_PACK_BYTES,
+  slowestUploadRate,
+  syncStallLimitMs,
+} from '../../../src/services/cloud-transfer.js';
 
 describe('cloudTransferArgs', () => {
   it('adds nothing when neither setting is set', () => {
@@ -16,19 +22,42 @@ describe('cloudTransferArgs', () => {
 });
 
 describe('cloudTransferProblem', () => {
-  it.each(['', '512k', '1.5M', '10MiB', 'off', '1M:off', '08:00,512k 20:00,off', 'Mon-08:00,1M'])(
-    'accepts the bandwidth limit %j',
-    (limit) => {
-      expect(cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).toBeNull();
-    }
-  );
+  it.each([
+    '',
+    '512k',
+    '1.5M',
+    '10MiB',
+    '2Gi',
+    '100',
+    '4096b',
+    'off',
+    'OFF',
+    '1M:off',
+    '08:00,512k 20:00,off',
+    '08:00,512k;20:00,off',
+    'Mon-08:00,1M',
+    'saturday-23:59,1M:2M',
+  ])('accepts the bandwidth limit %j', (limit) => {
+    expect(cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).toBeNull();
+  });
 
-  it.each(['fast', '512k --config=/tmp/x', '25:00,1M,2M', '1M;rm'])(
-    'rejects the bandwidth limit %j',
-    (limit) => {
-      expect(cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).toMatch(/--bwlimit/);
-    }
-  );
+  it.each([
+    'fast',
+    '512k --config=/tmp/x',
+    '25:00,1M,2M',
+    '1M;rm',
+    '25:00,1M',
+    '8:00,1M',
+    '08:60,1M',
+    '1M 2M',
+    '08:00,1M 2M',
+    'Mo-08:00,1M',
+    '1MB',
+    '1KIB',
+    '1M:2M:3M',
+  ])('rejects the bandwidth limit %j', (limit) => {
+    expect(cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).toMatch(/--bwlimit/);
+  });
 
   it('accepts a parallelism from 1 to 16 and nothing else', () => {
     expect(cloudTransferProblem({ cloudSyncParallel: 1 })).toBeNull();
@@ -40,5 +69,43 @@ describe('cloudTransferProblem', () => {
 
   it('ignores updates that do not touch these settings', () => {
     expect(cloudTransferProblem({ backupsEnabled: false })).toBeNull();
+  });
+});
+
+describe('slowestUploadRate', () => {
+  it('reads rclone sizes in bytes per second, KiB when no unit is given', () => {
+    expect(slowestUploadRate('100')).toBe(100 * 1024);
+    expect(slowestUploadRate('4096b')).toBe(4096);
+    expect(slowestUploadRate('1.5M')).toBe(1.5 * 1024 * 1024);
+    expect(slowestUploadRate('10MiB:1k')).toBe(10 * 1024 * 1024);
+  });
+
+  it('takes the slowest upload rate of a timetable and ignores times without a limit', () => {
+    expect(slowestUploadRate('08:00,512k 12:00,1M 20:00,off')).toBe(512 * 1024);
+    expect(slowestUploadRate('08:00,off 20:00,0')).toBeNull();
+    expect(slowestUploadRate('off')).toBeNull();
+  });
+});
+
+describe('syncStallLimitMs', () => {
+  const HOUR = 60 * 60 * 1000;
+
+  it('keeps the configured limit without a bandwidth limit or with a fast one', () => {
+    expect(syncStallLimitMs(HOUR, {})).toBe(HOUR);
+    expect(syncStallLimitMs(HOUR, { cloudSyncBandwidthLimit: '10M' })).toBe(HOUR);
+    expect(syncStallLimitMs(0, { cloudSyncBandwidthLimit: '1k' })).toBe(0);
+  });
+
+  it('allows the blobs in flight twice the time they need at a slow limit', () => {
+    const rate = 1024;
+    expect(syncStallLimitMs(HOUR, { cloudSyncBandwidthLimit: '1k' })).toBe(
+      Math.ceil(((2 * KOPIA_MAX_PACK_BYTES) / rate) * 1000)
+    );
+    expect(
+      syncStallLimitMs(HOUR, {
+        cloudSyncBandwidthLimit: '08:00,1k 20:00,off',
+        cloudSyncParallel: 4,
+      })
+    ).toBe(Math.ceil(((2 * 4 * KOPIA_MAX_PACK_BYTES) / rate) * 1000));
   });
 });

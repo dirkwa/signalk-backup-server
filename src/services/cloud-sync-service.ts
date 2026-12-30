@@ -25,7 +25,11 @@ import {
   type CloudSyncSettings,
   type CloudSyncProvider,
 } from './settings-service.js';
-import { cloudTransferArgs, type CloudTransferSettings } from './cloud-transfer.js';
+import {
+  cloudTransferArgs,
+  syncStallLimitMs,
+  type CloudTransferSettings,
+} from './cloud-transfer.js';
 import { installIdentityService } from './install-identity-service.js';
 import { gdriveAuthService, RCLONE_GDRIVE_REMOTE_NAME } from './gdrive-auth-service.js';
 import { localFsService } from './local-fs-service.js';
@@ -1099,7 +1103,8 @@ class CloudSyncService {
     const settings = await settingsService.get();
     return this.execKopiaSync(
       buildRcloneSyncArgs(direction, remotePath, target.rcloneFlags(), settings),
-      passwordOverride
+      passwordOverride,
+      syncStallLimitMs(config.cloudSyncStallMinutes * 60_000, settings)
     );
   }
 
@@ -1110,7 +1115,11 @@ class CloudSyncService {
     return this.execKopiaSync(buildFilesystemSyncArgs(direction, installPath), undefined);
   }
 
-  private execKopiaSync(args: string[], passwordOverride: string | undefined): Promise<void> {
+  private execKopiaSync(
+    args: string[],
+    passwordOverride: string | undefined,
+    stallLimitMs = config.cloudSyncStallMinutes * 60_000
+  ): Promise<void> {
     return (async () => {
       const effectivePassword = passwordOverride ?? (await settingsService.getKopiaPassword());
 
@@ -1131,13 +1140,12 @@ class CloudSyncService {
         const child = spawn(config.kopiaBinaryPath, [...args, ...KOPIA_LOG_LIMIT_ARGS], { env });
         this.activeSyncProcess = child;
 
-        const stallMinutes = config.cloudSyncStallMinutes;
-        const watchdog = new SyncStallWatchdog(stallMinutes * 60_000);
+        const watchdog = new SyncStallWatchdog(stallLimitMs);
         let stalled = false;
         let idleMinutes = 0;
         let killTimer: NodeJS.Timeout | null = null;
         const stallTimer =
-          stallMinutes > 0
+          stallLimitMs > 0
             ? setInterval(() => {
                 if (stalled || !watchdog.stalled()) return;
                 stalled = true;

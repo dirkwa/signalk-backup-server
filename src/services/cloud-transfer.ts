@@ -4,13 +4,78 @@ import type { BackupServerSettings } from './settings-service.js';
 // change how many blobs move at once; kopia's --parallel does, and rclone still applies --bwlimit.
 
 export const CLOUD_SYNC_PARALLEL_MAX = 16;
-const BANDWIDTH_LIMIT_MAX_LENGTH = 200;
+export const BANDWIDTH_LIMIT_MAX_LENGTH = 200;
 
-// rclone's --bwlimit: a rate ("512k", "1.5M", "off"), an upload:download pair, or a timetable of
-// "[Day-]HH:MM,rate" entries separated by spaces.
-const RATE = String.raw`(?:off|\d+(?:\.\d+)?(?:[bkmgtp]i?b?)?)`;
-const ENTRY = String.raw`(?:(?:(?:mon|tue|wed|thu|fri|sat|sun)-)?\d{1,2}:\d{2},)?${RATE}(?::${RATE})?`;
-const BANDWIDTH_LIMIT = new RegExp(`^${ENTRY}(?: +${ENTRY})*$`, 'i');
+// rclone 1.76.1's --bwlimit (fs/bwtimetable.go, fs/sizesuffix.go): an upload[:download] pair, or a
+// timetable of "[Day-]HH:MM,pair" entries separated by spaces or semicolons.
+const RATE = /^(?:[oO][fF][fF]|(\d+(?:\.\d+)?)([kKmMgGtTpPeE](?:[iI]|i[bB])?|[bB])?)$/;
+const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const WEEKDAYS = new Set([
+  'sun',
+  'sunday',
+  'mon',
+  'monday',
+  'tue',
+  'tuesday',
+  'wed',
+  'wednesday',
+  'thu',
+  'thursday',
+  'fri',
+  'friday',
+  'sat',
+  'saturday',
+]);
+const UNIT_EXPONENT: Record<string, number> = { k: 1, m: 2, g: 3, t: 4, p: 5, e: 6 };
+
+// kopia's default --max-pack-size: the largest blob a sync copies in one piece.
+export const KOPIA_MAX_PACK_BYTES = 20 * 1024 * 1024;
+// rclone shares the limit across the blobs in flight, so allow twice the time they need at that rate.
+const STALL_RATE_MARGIN = 2;
+
+/** Bytes per second, null for no limit ("off" or 0), undefined when rclone cannot parse it. */
+function parseRate(rate: string): number | null | undefined {
+  const match = RATE.exec(rate);
+  if (!match) return undefined;
+  if (match[1] === undefined) return null;
+  const suffix = match[2]?.toLowerCase() ?? '';
+  const exponent = suffix === 'b' ? 0 : suffix === '' ? 1 : (UNIT_EXPONENT[suffix[0] ?? ''] ?? 0);
+  const bytes = Number(match[1]) * 1024 ** exponent;
+  return bytes > 0 ? bytes : null;
+}
+
+function parseUploadRate(pair: string): number | null | undefined {
+  const [upload = '', download, ...rest] = pair.split(':');
+  if (rest.length > 0 || (download !== undefined && parseRate(download) === undefined)) {
+    return undefined;
+  }
+  return parseRate(upload);
+}
+
+function parseTimetableEntry(entry: string): number | null | undefined {
+  const parts = entry.split(',');
+  if (parts.length !== 2) return undefined;
+  const [when = '', pair = ''] = parts;
+  const day = when.split('-');
+  if (day.length > 2) return undefined;
+  if (day.length === 2 && !WEEKDAYS.has((day[0] ?? '').toLowerCase())) return undefined;
+  if (!TIME.test(day[day.length - 1] ?? '')) return undefined;
+  return parseUploadRate(pair);
+}
+
+/** The slowest upload rate the limit sets, null when it sets none, undefined when rclone rejects it. */
+export function slowestUploadRate(limit: string): number | null | undefined {
+  if (!limit.includes(' ') && !limit.includes(',')) return parseUploadRate(limit);
+  const entries = limit.split(/[ ;]+/).filter((entry) => entry !== '');
+  if (entries.length === 0) return undefined;
+  let slowest: number | null = null;
+  for (const entry of entries) {
+    const rate = parseTimetableEntry(entry);
+    if (rate === undefined) return undefined;
+    if (rate !== null && (slowest === null || rate < slowest)) slowest = rate;
+  }
+  return slowest;
+}
 
 export type CloudTransferSettings = Pick<
   BackupServerSettings,
@@ -24,7 +89,7 @@ export function cloudTransferProblem(updates: Partial<BackupServerSettings>): st
     if (typeof limit !== 'string' || limit.length > BANDWIDTH_LIMIT_MAX_LENGTH) {
       return `cloudSyncBandwidthLimit must be a string of at most ${BANDWIDTH_LIMIT_MAX_LENGTH} characters`;
     }
-    if (limit.trim() !== '' && !BANDWIDTH_LIMIT.test(limit.trim())) {
+    if (limit.trim() !== '' && slowestUploadRate(limit.trim()) === undefined) {
       return `cloudSyncBandwidthLimit is not an rclone --bwlimit value: ${limit}`;
     }
   }
@@ -47,4 +112,17 @@ export function cloudTransferArgs(settings: CloudTransferSettings): string[] {
   const limit = settings.cloudSyncBandwidthLimit?.trim();
   if (limit) args.push(`--rclone-args=--bwlimit=${limit}`);
   return args;
+}
+
+/**
+ * The stall limit for a sync with these settings. kopia reports a blob only once it is copied, so
+ * at a low bandwidth limit the limit grows to the time the blobs in flight need at the slowest rate.
+ */
+export function syncStallLimitMs(configuredMs: number, settings: CloudTransferSettings): number {
+  if (configuredMs <= 0) return configuredMs;
+  const rate = slowestUploadRate(settings.cloudSyncBandwidthLimit?.trim() ?? '');
+  if (typeof rate !== 'number') return configuredMs;
+  const inFlight = settings.cloudSyncParallel ?? 1;
+  const neededMs = Math.ceil(((STALL_RATE_MARGIN * inFlight * KOPIA_MAX_PACK_BYTES) / rate) * 1000);
+  return Math.max(configuredMs, neededMs);
 }
