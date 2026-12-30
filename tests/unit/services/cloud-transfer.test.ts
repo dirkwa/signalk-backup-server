@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 
 import {
   cloudTransferArgs,
   cloudTransferProblem,
   KOPIA_MAX_PACK_BYTES,
+  slowestRate,
   slowestUploadRate,
   syncStallLimitMs,
 } from '../../../src/services/cloud-transfer.js';
@@ -76,6 +78,8 @@ describe('cloudTransferProblem', () => {
     '0x1p10b',
     '0x_1.8p1k',
     '1e-400',
+    '1_000',
+    '0x0p1024b',
   ])('accepts the bandwidth limit %j', (limit) => {
     expect(cloudTransferProblem({ cloudSyncBandwidthLimit: limit })).toBeNull();
   });
@@ -103,7 +107,6 @@ describe('cloudTransferProblem', () => {
     '1e400',
     'Infk',
     'NaN',
-    '1_000',
     '0x10',
     '0x1_p0',
     '0x_.8p1',
@@ -165,6 +168,23 @@ describe('slowestUploadRate', () => {
     expect(slowestUploadRate('7.99Ei')).toBe(Math.trunc(7.99 * 1024 ** 6));
     expect(slowestUploadRate('8.0Ei')).toBeUndefined();
     expect(slowestUploadRate('99999999999999999999b')).toBeUndefined();
+  });
+});
+
+// Limits with rclone 1.76.1's own answers, from tools/rclone-bwlimit-oracle: [limit, false] when it
+// refuses the limit, else [limit, slowest upload bytes/s, slowest in either direction], null for none.
+const RCLONE_CASES = JSON.parse(
+  readFileSync(new URL('./rclone-bwlimit-1.76.1.json', import.meta.url), 'utf8')
+) as ([string, false] | [string, number | null, number | null])[];
+
+describe('rclone 1.76.1 agreement', () => {
+  it.each(RCLONE_CASES)('reads %j as rclone does', (limit, upload, slowest) => {
+    if (upload === false) {
+      expect(slowestUploadRate(limit)).toBeUndefined();
+    } else {
+      expect(slowestUploadRate(limit)).toBe(upload);
+      expect(slowestRate(limit)).toBe(slowest);
+    }
   });
 });
 

@@ -10,9 +10,6 @@ export const BANDWIDTH_LIMIT_MAX_LENGTH = 200;
 // timetable of "[Day-]HH:MM,pair" entries separated by spaces or semicolons. Amounts follow Go's
 // strconv.ParseInt and ParseFloat.
 const INTEGER = /^[+-]?\d+$/;
-const DECIMAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const HEX_FLOAT =
-  /^([+-]?)0[xX]((?:_?[\da-fA-F])+(?:\.(?:[\da-fA-F](?:_?[\da-fA-F])*)?)?|\.[\da-fA-F](?:_?[\da-fA-F])*)[pP]([+-]?\d(?:_?\d)*)$/;
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const WEEKDAYS = new Set([
   'sun',
@@ -33,6 +30,8 @@ const WEEKDAYS = new Set([
 // rclone's SizeSuffixMaxValue: larger rates fail to parse.
 const RCLONE_SIZE_MAX = 2n ** 63n - 1n;
 const INT64_MIN = -(2n ** 63n);
+// The exponent of float64's smallest subnormal.
+const MIN_FLOAT_EXPONENT = -1074;
 const UNIT_EXPONENT: Record<string, number> = { k: 1, m: 2, g: 3, t: 4, p: 5, e: 6 };
 // rclone's HTTP server gives a request this long by default (lib/http server_read_timeout and server_write_timeout).
 const RCLONE_SERVER_TIMEOUT_SECONDS = 60 * 60;
@@ -91,15 +90,101 @@ function rateBytes(amount: string, multiplier: bigint): bigint | undefined {
   return bytes >= Number(RCLONE_SIZE_MAX) ? undefined : BigInt(Math.trunc(bytes));
 }
 
+// Go's strconv.ParseFloat (readFloat and underscoreOK in internal/strconv): a decimal or hex
+// float, digits optionally separated by single underscores. Its inf and nan are left out: rclone
+// refuses both.
 function parseGoFloat(amount: string): number | undefined {
-  if (DECIMAL.test(amount)) return Number(amount);
-  const hex = HEX_FLOAT.exec(amount);
-  if (!hex) return undefined;
-  const mantissa = (hex[2] ?? '').replace(/_/g, '');
-  const exponent = Number((hex[3] ?? '').replace(/_/g, ''));
-  const [whole = '', fraction = ''] = mantissa.split('.');
-  const value = Number(BigInt(`0x${whole}${fraction}`)) * 2 ** (exponent - 4 * fraction.length);
-  return hex[1] === '-' ? -value : value;
+  const syntax = readGoFloat(amount);
+  if (syntax === undefined) return undefined;
+  const { negative, hex, whole, fraction, exponent } = syntax;
+  const value = hex
+    ? hexValue(BigInt(`0x${whole}${fraction}`), exponent - 4 * fraction.length)
+    : Number(`${whole}.${fraction}e${exponent}`);
+  return negative ? -value : value;
+}
+
+interface GoFloat {
+  negative: boolean;
+  hex: boolean;
+  whole: string;
+  fraction: string;
+  exponent: number;
+}
+
+function readGoFloat(s: string): GoFloat | undefined {
+  let i = 0;
+  const negative = s[i] === '-';
+  if (s[i] === '+' || s[i] === '-') i++;
+  const hex = i + 2 < s.length && s[i] === '0' && (s[i + 1] === 'x' || s[i + 1] === 'X');
+  if (hex) i += 2;
+  const digit = hex ? /[\da-fA-F]/ : /\d/;
+  let whole = '';
+  let fraction = '';
+  let sawDot = false;
+  for (; i < s.length; i++) {
+    const c = s[i] ?? '';
+    if (c === '_') continue;
+    if (c === '.' && !sawDot) {
+      sawDot = true;
+      continue;
+    }
+    if (!digit.test(c)) break;
+    if (sawDot) fraction += c;
+    else whole += c;
+  }
+  if (whole === '' && fraction === '') return undefined;
+  let exponent = 0;
+  if (s[i]?.toLowerCase() === (hex ? 'p' : 'e')) {
+    const match = /^([+-]?)(\d[\d_]*)$/.exec(s.slice(i + 1));
+    if (!match) return undefined;
+    exponent = Number(`${match[1] ?? ''}${(match[2] ?? '').replace(/_/g, '')}`);
+    i = s.length;
+  } else if (hex) {
+    return undefined;
+  }
+  if (i !== s.length || (s.includes('_') && !goUnderscoreOK(s))) return undefined;
+  return { negative, hex, whole: whole || '0', fraction, exponent };
+}
+
+function goUnderscoreOK(number: string): boolean {
+  let s = number;
+  if (s.startsWith('+') || s.startsWith('-')) s = s.slice(1);
+  let saw = '^';
+  let i = 0;
+  const prefix = /^0[bBoOxX]/.test(s);
+  const hex = /^0[xX]/.test(s);
+  if (prefix) {
+    i = 2;
+    saw = '0';
+  }
+  for (; i < s.length; i++) {
+    const c = s[i] ?? '';
+    if (/\d/.test(c) || (hex && /[a-fA-F]/.test(c))) {
+      saw = '0';
+      continue;
+    }
+    if (c === '_') {
+      if (saw !== '0') return false;
+      saw = '_';
+      continue;
+    }
+    if (saw === '_') return false;
+    saw = '!';
+  }
+  return saw !== '_';
+}
+
+// mantissa * 2^exponent rounded once to float64, subnormals included, as Go rounds a hex float.
+function hexValue(mantissa: bigint, exponent: number): number {
+  if (mantissa === 0n) return 0;
+  const shift = Math.max(mantissa.toString(2).length - 53, MIN_FLOAT_EXPONENT - exponent, 0);
+  if (shift === 0) return Number(mantissa) * 2 ** exponent;
+  const bits = BigInt(shift);
+  let rounded = mantissa >> bits;
+  const rest = mantissa - (rounded << bits);
+  const half = 1n << (bits - 1n);
+  if (rest > half || (rest === half && (rounded & 1n) === 1n)) rounded += 1n;
+  return Number(rounded) * 2 ** (exponent + shift);
 }
 
 function parsePair(pair: string): RatePair | undefined {
@@ -128,7 +213,6 @@ function parseLimit(limit: string): RatePair[] | undefined {
     return pair && [pair];
   }
   const entries = limit.split(/[ ;]+/).filter((entry) => entry !== '');
-  if (entries.length === 0) return undefined;
   const pairs: RatePair[] = [];
   for (const entry of entries) {
     const pair = parseTimetableEntry(entry);
@@ -150,7 +234,7 @@ export function slowestUploadRate(limit: string): number | null | undefined {
 }
 
 /** The slowest rate in either direction, for the request deadlines of rclone's server. */
-function slowestRate(limit: string): number | null | undefined {
+export function slowestRate(limit: string): number | null | undefined {
   const pairs = parseLimit(limit);
   return pairs && slowest(pairs.flatMap((pair) => [pair.upload, pair.download]));
 }
