@@ -193,6 +193,10 @@ export interface BackupServerSettings {
   retention?: RetentionSettings;
   /** Cloud sync configuration (set when Google Drive is connected) */
   cloudSync?: CloudSyncSettings;
+  /** rclone --bwlimit for syncs to Google Drive and SMB; absent or empty means no limit. */
+  cloudSyncBandwidthLimit?: string;
+  /** How many blobs kopia copies at once to Google Drive and SMB; absent means kopia's 1. */
+  cloudSyncParallel?: number;
   /** Installation identity (computed on first cloud backup setup) */
   identity?: InstallIdentitySettings;
 }

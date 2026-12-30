@@ -11,3 +11,4 @@
 export * from './backup.js';
 export * from './cloud.js';
 export * from './events.js';
+export * from './settings.js';

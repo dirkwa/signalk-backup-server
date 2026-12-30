@@ -149,6 +149,23 @@ describe('sync arguments', () => {
     expect(args).toContain('--delete');
   });
 
+  it('keeps the arguments of today when no transfer setting is set', () => {
+    expect(buildRcloneSyncArgs('sync-to', 'gdrive:x', [], {})).toEqual(
+      buildRcloneSyncArgs('sync-to', 'gdrive:x', [])
+    );
+  });
+
+  it('adds the bandwidth limit and parallelism before the provider flags', () => {
+    const args = buildRcloneSyncArgs('sync-to', 'gdrive:x', ['--rclone-args=--drive-use-trash=false'], {
+      cloudSyncBandwidthLimit: '1M',
+      cloudSyncParallel: 4,
+    });
+
+    expect(args).toContain('--rclone-args=--bwlimit=1M');
+    expect(args).toContain('--parallel=4');
+    expect(args.at(-1)).toBe('--rclone-args=--drive-use-trash=false');
+  });
+
   // Drive's trash still counts against quota, so a mirror that trashes frees nothing for 30 days.
   it('deletes Drive blobs permanently instead of trashing them', () => {
     const args = buildRcloneSyncArgs('sync-to', 'gdrive:x', [...GDRIVE_RCLONE_FLAGS]);
