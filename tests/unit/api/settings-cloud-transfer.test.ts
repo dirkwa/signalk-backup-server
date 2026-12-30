@@ -59,6 +59,11 @@ describe('saving cloud transfer settings', () => {
     expect(settingsService.update).toHaveBeenCalledWith(body);
   });
 
+  it('stores a rate written as rclone takes it without a leading zero', async () => {
+    expect((await put({ cloudSyncBandwidthLimit: '.5M' })).status).toBe(200);
+    expect(settingsService.update).toHaveBeenCalledWith({ cloudSyncBandwidthLimit: '.5M' });
+  });
+
   it('rejects a value rclone or kopia would not take, and stores nothing', async () => {
     expect(await put({ cloudSyncBandwidthLimit: '1M --config=/tmp/x' })).toEqual({
       status: 400,
